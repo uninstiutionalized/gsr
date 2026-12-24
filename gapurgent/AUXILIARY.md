@@ -1,0 +1,48 @@
+# DeWavLM 的 clean 目标与消融实验
+
+学生只输入退化语音，预测头读取学生第 24 层的连续表征 z。冻结的教师只输入对应的干净片段。所有样本为 16 kHz 单声道等长片段，训练用 4 秒，短测用 1 秒。推理与 SUPERB 仅需导出的学生。
+
+主损失始终是 z 与 clean WavLM L24 的 MSE，权重 1。总损失加上各辅助项与其权重的乘积。没有指定辅助配置时保持原目标。新增的预测头均接受连续监督，无需文本、音素对齐或说话人标签。
+
+| 配置文件（configs/aux/） | 辅助监督 | 主要用途 |
+| --- | --- | --- |
+| asr.yaml | Whisper large-v3 编码器末层，逐帧 1−cos | PR 对照 |
+| speaker.yaml | WeSpeaker ResNet34，片段级 1−cos | SID、ASV 对照 |
+| multi.yaml | Whisper + WeSpeaker | 首轮多教师实验 |
+| frame_speaker.yaml | WavLM L23 逐帧 1−cos + WeSpeaker | HoliTok 风格对照 |
+| acoustic.yaml | WavLM L1 逐帧 MSE | 检查浅层声学信息 |
+| wave.yaml | 干净波形，逐采样点平均绝对误差 | RobustDistiller 风格对照 |
+| all_heads.yaml | 五项全开 | 排查连通性、损失与梯度 |
+
+- [HoliTok 第 3 节公式 4](https://arxiv.org/pdf/2605.29948#page=5) 将帧级特征和句级说话人特征分别对齐。本实现保留该思路，换成 DeWavLM 表征和本地 WeSpeaker，说话人头使用时间均值与标准差拼接。各特征头为独立的两层 MLP，隐藏层宽 256。Whisper 是额外加入的识别教师。没有接入 HoliTok 的 VAE 或语言模型训练。
+- [RobustDistiller 第 2 节](https://arxiv.org/pdf/2302.09437#page=2) 用双向 LSTM、七层转置卷积和波形 L1。本实现按 WavLM 的卷积步幅反向上采样 320 倍，去掉尾部填充，保持采样点对齐。训练头可以从 z 预测波形，导出编码器时会移除该头。
+- WavLM L1、L23、L24 共用一次 clean 前向。Whisper 使用片段实际长度的位置编码，未补满 30 秒，与标准长上下文提取有差异。默认两者均为每秒 50 帧，帧数不同时线性对齐 Whisper 特征。
+- YAML 中仅列启用的目标，权重须为正。特征项各 0.1、波形项 1.0 是实验初值。训练日志保存加权总损失及各项原始损失。best_model.tar 统一按验证集 L24 MSE 选择。
+
+## d14 复现
+
+先按 [D14.md](D14.md) 准备基础环境和数据。在 gapurgent 目录执行。setup_aux_d14.sh 使用机器已有的 OpenAI Whisper 和 pyannote WeSpeaker 权重，运行时不联网。需要更换来源时可设置 WHISPER_CKPT、WESPEAKER_CKPT。已有的目标文件会保留。其他机器需在训练环境安装 openai-whisper（这里为 20250625），说话人模型仅在首次转换时依赖 pyannote.audio。只跑 acoustic 或 wave 时可跳过外部教师准备。
+
+```bash
+bash setup_aux_d14.sh
+export LD_LIBRARY_PATH="${GAP_FFMPEG:-$HOME/miniconda3/envs/longaudio_agent}/lib:${LD_LIBRARY_PATH:-}"
+../gap-env/bin/python -m unittest discover -s tests -v
+../gap-env/bin/python check_aux.py --steps 3
+bash run_d14.sh dewavlm smoke cpu configs/aux/all_heads.yaml
+bash run_d14.sh dewavlm urgent cpu configs/aux/multi.yaml
+```
+
+check_aux.py 在真实验证片段上测新初始化的预测头。ratio 表示加权辅助项在 z 处的梯度范数除以主项梯度范数，cos 表示两个梯度方向的余弦。它用于确认梯度通路和初始量级，不能预测训练后的效果。
+
+## 首轮建议
+
+以相同的种子、数据管线和更新步数依次跑基线、asr、speaker、multi。观察 PR 的 PER、SID 的准确率、ASV 的 EER 和 ER 的准确率。保留 ER 做迁移检查。单独比较 acoustic 和 wave 对同一声码器重建的影响，先确认退化与 clean 的时间对齐。若输入包含时移或变速，波形损失对相位和错位很敏感。
+
+```bash
+# GPU 4 空闲时，先做短测
+bash run_d14.sh dewavlm smoke 4 configs/aux/multi.yaml
+# 正式训练示例，train-urgent 可切换到原管线
+bash run_d14.sh dewavlm train 4 configs/aux/multi.yaml
+```
+
+也可以用训练模块的 -A 参数指定 YAML。运行目录附加配置名和时间，合并配置保存在 config.yaml。续训时使用相同的辅助配置，并在基础配置里设置 trainer.resume 和原来的 resume_datetime。检查点的 model 保存学生，heads 保存预测头，辅助教师权重从本地重新加载。导出方式见[主说明](../README.md)，将 run 指向对应实验目录即可。

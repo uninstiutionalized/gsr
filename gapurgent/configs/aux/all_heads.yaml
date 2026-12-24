@@ -1,0 +1,8 @@
+weights:
+  layer1: 0.1
+  layer23: 0.1
+  whisper: 0.1
+  speaker: 0.1
+  waveform: 1.0
+speaker_path: ../weights/wespeaker_resnet34.ts
+whisper_path: ../weights/whisper-large-v3.pt

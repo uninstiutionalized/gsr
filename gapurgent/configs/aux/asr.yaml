@@ -1,0 +1,3 @@
+weights:
+  whisper: 0.1
+whisper_path: ../weights/whisper-large-v3.pt

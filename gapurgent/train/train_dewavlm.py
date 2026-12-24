@@ -10,6 +10,8 @@ import torch
 import shutil
 import random
 import argparse
+from omegaconf import OmegaConf
+from models.auxiliary import CleanTargets, PredictionHeads, auxiliary_losses
 import numpy as np
 import torch.distributed as dist
 import soundfile as sf
@@ -45,7 +47,7 @@ def run(rank, config, args):
         dist.barrier()
 
     args.rank = rank
-    args.device = torch.device(f"cuda:{rank}")
+    args.device = torch.device("cpu" if args.device == "cpu" else f"cuda:{rank}")
 
     collate_fn = Dataset.collate_fn if hasattr(Dataset, "collate_fn") else None
     shuffle = False if args.world_size > 1 else True
@@ -71,10 +73,24 @@ def run(rank, config, args):
     teacher = WavLM_feat(**config['teacher_config']).to(args.device).eval()
     model = WavLM_feat(**config['student_config']).to(args.device)
 
+    heads = None
+    if config.get("auxiliary") is not None:
+        if config.samplerate != 16000 or model.output_layer != 24:
+            raise ValueError("Auxiliary tasks require 16 kHz and L24 student features")
+        # Preserve the sampling stream used by the original experiment.
+        with torch.random.fork_rng(devices=[]):
+            teacher = CleanTargets(teacher, config.auxiliary).to(args.device)
+            heads = PredictionHeads(model.cfg.encoder_embed_dim, teacher).to(args.device)
+
     if args.world_size > 1:
+        if heads is not None:
+            heads = torch.nn.parallel.DistributedDataParallel(heads, device_ids=[rank])
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank], find_unused_parameters=True)
 
-    optimizer = torch.optim.AdamW(params=model.parameters(), lr=config['optimizer']['lr'], betas=(0.8, 0.99), weight_decay=0.01)
+    params = list(model.parameters())
+    if heads is not None:
+        params.extend(heads.parameters())
+    optimizer = torch.optim.AdamW(params=params, lr=config['optimizer']['lr'], betas=(0.8, 0.99), weight_decay=0.01)
     scheduler = WarmupLR(optimizer, **config['scheduler'])
 
     loss = torch.nn.MSELoss()
@@ -82,7 +98,7 @@ def run(rank, config, args):
     trainer = Trainer(config=config, model=[model, teacher, vocoder],
                       optimizer=optimizer, scheduler=scheduler, loss_func=loss,
                       train_dataloader=train_dataloader, validation_dataloader=validation_dataloader,
-                      train_sampler=train_sampler, args=args)
+                      train_sampler=train_sampler, args=args, heads=heads)
 
     trainer.train()
 
@@ -92,8 +108,10 @@ def run(rank, config, args):
 
 class Trainer:
     def __init__(self, config, model, optimizer, scheduler, loss_func,
-                 train_dataloader, validation_dataloader, train_sampler, args):
+                 train_dataloader, validation_dataloader, train_sampler, args, heads=None):
         self.config = config
+        self.heads = heads
+        self.aux = OmegaConf.to_container(config.auxiliary, resolve=True) if heads is not None else None
         self.model = model[0]
         self.teacher = model[1]
         self.vocoder = model[2]
@@ -135,10 +153,19 @@ class Trainer:
         os.makedirs(self.sample_path, exist_ok=True)
         os.makedirs(self.code_path, exist_ok=True)
 
+        # Check compatibility before replacing any run metadata on resume.
+        if self.resume:
+            saved = Path(self.exp_path) / "config.yaml"
+            if saved.exists() and OmegaConf.load(saved).get("auxiliary") != self.aux:
+                raise ValueError("Resume requires the same auxiliary configuration")
+
         # save the config
         if self.rank == 0:
             shutil.copy2(__file__, self.exp_path)
-            shutil.copy2(args.config, Path(self.exp_path) / 'config.yaml')
+            if self.heads is None:
+                shutil.copy2(args.config, Path(self.exp_path) / 'config.yaml')
+            else:
+                OmegaConf.save(config, Path(self.exp_path) / 'config.yaml', resolve=True)
 
             for file in Path(__file__).parent.parent.iterdir():
                 if file.is_file():
@@ -153,9 +180,49 @@ class Trainer:
 
     def _set_train_mode(self):
         self.model.train()
+        if self.heads is not None:
+            self.heads.train()
 
     def _set_eval_mode(self):
         self.model.eval()
+        if self.heads is not None:
+            self.heads.eval()
+
+    def _head_module(self):
+        return self.heads.module if self.world_size > 1 else self.heads
+
+    def _objective(self, noisy_feat, clean):
+        with torch.no_grad():
+            if self.heads is None:
+                target = self.teacher(clean, mask=False)
+            else:
+                target, extras = self.teacher(clean)
+        loss = self.loss_func(noisy_feat, target)
+        components = {"layer24": loss}
+        if self.heads is not None:
+            preds = self.heads(noisy_feat, clean.shape[-1])
+            terms = auxiliary_losses(preds, extras)
+            components.update(terms)
+            loss = loss + sum(self.teacher.weights[k] * v for k, v in terms.items())
+        return loss, components
+
+    def _accumulate(self, sums, loss, components):
+        metrics = dict(total=loss, **components)
+        values = torch.stack([v.detach() for v in metrics.values()])
+        if self.world_size > 1:
+            values = reduce_value(values)
+        for k, v in zip(metrics, values.tolist()):
+            if not np.isfinite(v):
+                raise FloatingPointError(f"Non-finite {k} loss")
+            sums[k] = sums.get(k, 0.) + v
+        return sums["total"]
+
+    def _log_components(self, split, sums, steps, epoch):
+        if self.heads is not None:
+            averages = {k: v / steps for k, v in sums.items()}
+            print(split, epoch, averages)
+            for name, value in averages.items():
+                self.writer.add_scalar(f"{split}/{name}", value, epoch)
 
     def _save_checkpoint(self, epoch, score):
         model_dict = self.model.module.state_dict() if self.world_size > 1 else self.model.state_dict()
@@ -164,6 +231,9 @@ class Trainer:
                       'scheduler': self.scheduler.state_dict(),
                       'model': model_dict}
 
+        if self.heads is not None:
+            state_dict["heads"] = self._head_module().state_dict()
+            state_dict["auxiliary"] = self.aux
         if not np.isfinite(score):
             raise FloatingPointError(f"Non-finite validation score: {score}")
         improved = score < self.best_score
@@ -200,6 +270,10 @@ class Trainer:
         map_location = self.device
         checkpoint = torch.load(latest_checkpoints, map_location=map_location)
 
+        if checkpoint.get("auxiliary") != self.aux:
+            raise ValueError("Resume requires the same auxiliary configuration")
+        if self.heads is not None:
+            self._head_module().load_state_dict(checkpoint["heads"])
         self.best_score = checkpoint.get('best_score', float('inf'))
         self.start_epoch = checkpoint['epoch'] + 1
         self.optimizer.load_state_dict(checkpoint['optimizer'])
@@ -213,7 +287,7 @@ class Trainer:
 
 
     def _train_epoch(self, epoch):
-        total_loss = 0
+        sums = {}
         self.train_dataloader.dataset.sample_data_per_epoch()
         self.train_bar = tqdm(self.train_dataloader, ncols=120)
 
@@ -223,19 +297,12 @@ class Trainer:
 
             noisy_feat = self.model(noisy, mask=True)  # For PLC, set mask=True
 
-            with torch.no_grad():
-                clean_feat = self.teacher(clean, mask=False)
-
-            loss = self.loss_func(noisy_feat, clean_feat)
-
-            if self.world_size > 1:
-                loss = reduce_value(loss)
-
-            total_loss += loss.item()
+            loss, components = self._objective(noisy_feat, clean)
+            total_loss = self._accumulate(sums, loss, components)
 
             self.optimizer.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip_grad_norm_value)
+            torch.nn.utils.clip_grad_norm_(self.optimizer.param_groups[0]["params"], self.clip_grad_norm_value)
             self.optimizer.step()
 
             self.scheduler.step()
@@ -252,25 +319,20 @@ class Trainer:
         if self.rank == 0:
             self.writer.add_scalars('lr', {'lr': self.optimizer.param_groups[0]['lr']}, epoch)
             self.writer.add_scalars('train_loss', {'loss': total_loss / step}, epoch)
+            self._log_components("train", sums, step, epoch)
 
 
     @torch.no_grad()
     def _validation_epoch(self, epoch):
-        total_loss = 0
+        sums = {}
         self.validation_bar = tqdm(self.validation_dataloader, ncols=120)
         for step, (noisy, clean, info) in enumerate(self.validation_bar, 1):
             noisy = noisy.to(self.device)     # (B, L)
             clean = clean.to(self.device)
 
             noisy_feat = self.model(noisy, mask=True)
-            clean_feat = self.teacher(clean, mask=False)
-
-            loss = self.loss_func(noisy_feat, clean_feat)
-
-            if self.world_size > 1:
-                loss = reduce_value(loss)
-
-            total_loss += loss.item()
+            loss, components = self._objective(noisy_feat, clean)
+            total_loss = self._accumulate(sums, loss, components)
 
             if self.vocoder is not None and self.rank == 0 and (epoch<self.start_epoch + 10 or epoch %10 == 0) and step <= 10:
                 clean_feat = self.model(clean, mask=False)
@@ -305,8 +367,10 @@ class Trainer:
 
         if self.rank == 0:
             self.writer.add_scalars('val_loss', {'loss': total_loss / step}, epoch)
+            self._log_components("val", sums, step, epoch)
 
-        return total_loss / step
+        # Select checkpoints by the common primary target across ablations.
+        return sums["layer24"] / step
 
 
     def train(self):
@@ -337,16 +401,19 @@ class Trainer:
 
 
 if __name__ == '__main__':
-    from omegaconf import OmegaConf
 
     parser = argparse.ArgumentParser()
     parser.add_argument('-C', '--config', default='configs/cfg_train_dewavlm.yaml')
     parser.add_argument('-D', '--device', default='0', help='The index of the available devices, e.g. 0,1,2,3')
 
+    parser.add_argument('-A', '--aux', help='Optional clean-target YAML')
     args = parser.parse_args()
-    os.environ["CUDA_VISIBLE_DEVICES"] = args.device
+    os.environ["CUDA_VISIBLE_DEVICES"] = "" if args.device == "cpu" else args.device
     args.world_size = len(args.device.split(','))
     config = OmegaConf.load(args.config)
+    if args.aux:
+        config.auxiliary = OmegaConf.load(args.aux)
+        config.trainer.exp_path += "_" + Path(args.aux).stem
 
     if args.world_size > 1:
         torch.multiprocessing.spawn(

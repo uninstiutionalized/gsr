@@ -1,0 +1,4 @@
+weights:
+  layer23: 0.1
+  speaker: 0.1
+speaker_path: ../weights/wespeaker_resnet34.ts

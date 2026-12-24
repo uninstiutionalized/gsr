@@ -3,6 +3,7 @@
 DeWavLM-Omni 表征蒸馏、GAP-URGENet 语音增强和 SUPERB 下游评测。主分支为 `cgy_dev`。
 
 - [训练与数据准备](gapurgent/D14.md)
+- [DeWavLM 多教师预测头与波形重建](gapurgent/AUXILIARY.md)
 - [SUPERB 数据划分与运行说明](gapurgent/superb/README.md)
 - [上游项目与版本](reference/README.md)
 

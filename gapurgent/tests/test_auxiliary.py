@@ -1,0 +1,112 @@
+"""CPU tests without teacher checkpoint dependencies."""
+import unittest
+from types import SimpleNamespace
+
+import torch
+from torch import nn
+
+from models.auxiliary import CleanTargets, PredictionHeads, auxiliary_losses
+from train.train_dewavlm import Trainer
+
+
+class FakeWavLM(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.output_layer = 24
+        self.cfg = SimpleNamespace(encoder_embed_dim=16)
+        self.scale = nn.Parameter(torch.ones(()))
+        self.calls = 0
+
+    def forward(self, x, mask):
+        assert not mask
+        self.calls += 1
+        z = self.scale * x.reshape(len(x), -1, 320)[:, :, :16]
+        if isinstance(self.output_layer, int):
+            return z
+        return [z, z + 1, z + 23]
+
+
+class TestHeads(unittest.TestCase):
+    def setUp(self):
+        torch.manual_seed(17)
+        self.clean = torch.randn(2, 16000, requires_grad=True)
+        self.z = torch.randn(2, 50, 16, requires_grad=True)
+        self.t = Trainer.__new__(Trainer)
+        self.t.loss_func = nn.MSELoss()
+        self.t.teacher = FakeWavLM()
+        self.t.heads = None
+
+    def test_baseline(self):
+        loss, parts = self.t._objective(self.z, self.clean)
+        self.assertEqual(list(parts), ["layer24"])
+        expected = self.clean.reshape(2, 50, 320)[:, :, :16]
+        torch.testing.assert_close(loss, (self.z - expected).square().mean())
+        loss.backward()
+        self.assertIsNone(self.clean.grad)
+
+    def test_combination(self):
+        weights = {"layer1": .1, "layer23": .2, "waveform": .3}
+        teacher = self.t.teacher
+        self.t.teacher = CleanTargets(teacher, SimpleNamespace(weights=weights))
+        self.t.heads = PredictionHeads(16, self.t.teacher)
+        loss, parts = self.t._objective(self.z, self.clean)
+        self.assertEqual(teacher.output_layer, [24, 1, 23])
+        self.assertEqual(teacher.calls, 1)
+        self.assertFalse(teacher.training or teacher.scale.requires_grad)
+        torch.testing.assert_close(loss, parts["layer24"] + sum(
+            w * parts[name] for name, w in weights.items()))
+        loss.backward()
+        self.assertIsNone(self.clean.grad)
+        for p in self.t.heads.parameters():
+            self.assertTrue(torch.isfinite(p.grad).all())
+        for n in (16000, 16080, 16200, 64000):
+            pred = self.t.heads.wave(torch.randn(1, n // 320, 16), n)
+            self.assertEqual(pred.shape, (1, n))
+
+    def test_task_heads(self):
+        dims = {"speaker": 256, "whisper": 32}
+        heads = PredictionHeads(16, SimpleNamespace(dims=dims, weights=dims))
+        pred = heads(self.z, 16000)
+        targets = {"speaker": torch.randn(2, 256), "whisper": torch.randn(2, 51, 32)}
+        for loss in auxiliary_losses(pred, targets).values():
+            grad, = torch.autograd.grad(loss, self.z, retain_graph=True)
+            self.assertTrue(torch.isfinite(grad).all() and grad.norm() > 0)
+
+    def test_checkpoint_roundtrip(self):
+        import tempfile
+        from pathlib import Path
+
+        t = self.t
+        t.model = nn.Linear(8, 16)
+        t.heads = nn.Linear(16, 4)
+        t.aux = {"weights": {"layer1": 0.1}}
+        t.world_size, t.rank, t.device = 1, 0, "cpu"
+        t.best_score = float("inf")
+        t.optimizer = torch.optim.AdamW([*t.model.parameters(), *t.heads.parameters()])
+        t.scheduler = torch.optim.lr_scheduler.StepLR(t.optimizer, step_size=2)
+        t.heads(t.model(torch.randn(3, 8))).sum().backward()
+        t.optimizer.step()
+        t.scheduler.step()
+        expected = t.heads.weight.detach().clone()
+        with tempfile.TemporaryDirectory() as tmp:
+            t.checkpoint_path = tmp
+            t._save_checkpoint(1, 0.3)
+            raw = torch.load(Path(tmp) / "best_model.tar", weights_only=True)
+            nn.Linear(8, 16).load_state_dict(raw["model"], strict=True)
+            with torch.no_grad():
+                t.heads.weight.zero_()
+            t._resume_checkpoint()
+            torch.testing.assert_close(t.heads.weight, expected)
+            self.assertEqual(t.start_epoch, 2)
+            t.aux = None
+            with self.assertRaises(ValueError):
+                t._resume_checkpoint()
+
+    def test_invalid(self):
+        for weights in ({}, {"typo": 1}, {"layer1": -1}, {"waveform": float("nan")}):
+            with self.assertRaises(ValueError):
+                CleanTargets(FakeWavLM(), SimpleNamespace(weights=weights))
+
+
+if __name__ == "__main__":
+    unittest.main()

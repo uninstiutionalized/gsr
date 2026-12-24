@@ -1,0 +1,5 @@
+weights:
+  whisper: 0.1
+  speaker: 0.1
+speaker_path: ../weights/wespeaker_resnet34.ts
+whisper_path: ../weights/whisper-large-v3.pt
