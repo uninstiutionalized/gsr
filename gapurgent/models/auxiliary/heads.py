@@ -2,6 +2,7 @@
 import torch
 from torch import nn
 
+from .tasks import SupervisedHeads
 from .waveform import WaveDecoder
 from .holitok import HoliTokWaveDecoder
 
@@ -9,7 +10,7 @@ from .holitok import HoliTokWaveDecoder
 class PredictionHeads(nn.Module):
     feature_version = "ln_mlp_cosine_v2"
 
-    def __init__(self, dim, targets):
+    def __init__(self, dim, targets, tasks=None):
         super().__init__()
         self.proj = nn.ModuleDict()
         for name, size in targets.dims.items():
@@ -25,9 +26,14 @@ class PredictionHeads(nn.Module):
         self.wave = None
         if {"waveform", "mel"}.intersection(targets.weights):
             kind = getattr(targets, "wave_decoder", None) or "bilstm"
-            self.wave = {"holitok_16k": HoliTokWaveDecoder, "bilstm": WaveDecoder}[kind](dim)
+            if kind == "holitok_16k":
+                self.wave = HoliTokWaveDecoder(dim, targets.upsample_initial_channel)
+            else:
+                self.wave = WaveDecoder(dim)
 
-    def forward(self, z, length):
+        self.tasks = SupervisedHeads(dim, tasks) if tasks else None
+
+    def forward(self, z, length, info=None):
         out = {}
         for name, head in self.proj.items():
             x = z
@@ -36,4 +42,6 @@ class PredictionHeads(nn.Module):
             out[name] = head(x)
         if self.wave is not None:
             out["waveform"] = self.wave(z, length)
+        if self.tasks is not None and info is not None:
+            out["supervised"] = self.tasks(z, info)
         return out

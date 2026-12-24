@@ -71,11 +71,17 @@ class SynthesisStage(nn.Module):
 class HoliTokWaveDecoder(nn.Module):
     """Six synthesis stages adapted to a 320-sample student hop."""
     strides = (5, 4, 2, 2, 2, 2)
-    channels = (512, 256, 128, 64, 32, 16, 8)
 
-    def __init__(self, dim):
+    def __init__(self, dim, upsample_initial_channel=1536):
         super().__init__()
-        self.pre = nn.Conv1d(dim, self.channels[0], 7, bias=False)
+        if upsample_initial_channel not in (512, 1536):
+            raise ValueError("Expected 1536 channels or the legacy 512-channel decoder")
+        self.channels = tuple(upsample_initial_channel // (2 ** i) for i in range(7))
+        # With our 320-sample hop, use the input projection to reach the
+        # paper's ~128M decoder budget. Preserve the legacy 512 preset exactly.
+        kernel = 9 if upsample_initial_channel == 1536 else 7
+        self.pre_pad = (kernel - 3, 2)
+        self.pre = nn.Conv1d(dim, self.channels[0], kernel, bias=False)
         self.stages = nn.ModuleList(
             SynthesisStage(cin, cout, stride)
             for cin, cout, stride in zip(self.channels, self.channels[1:], self.strides)
@@ -93,7 +99,7 @@ class HoliTokWaveDecoder(nn.Module):
         x = z.transpose(1, 2)
         if length % 320:
             x = F.pad(x, (0, 1), mode="replicate")
-        x = self.pre(F.pad(x, (4, 2)))
+        x = self.pre(F.pad(x, self.pre_pad))
         for stage in self.stages:
             if self.training and torch.is_grad_enabled():
                 x = checkpoint(stage, x, use_reentrant=False, preserve_rng_state=False)

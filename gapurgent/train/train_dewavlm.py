@@ -88,7 +88,7 @@ def run(rank, config, args):
         # Preserve the sampling stream used by the original experiment.
         with torch.random.fork_rng(devices=[]):
             teacher = CleanTargets(teacher, config.auxiliary).to(args.device)
-            heads = PredictionHeads(model.cfg.encoder_embed_dim, teacher).to(args.device)
+            heads = PredictionHeads(model.cfg.encoder_embed_dim, teacher, aux.get("tasks")).to(args.device)
             if aux.get("gan") is not None:
                 from models.auxiliary.gan import WaveGAN
                 if heads.wave is None:
@@ -97,7 +97,8 @@ def run(rank, config, args):
 
     if args.world_size > 1:
         if heads is not None:
-            heads = torch.nn.parallel.DistributedDataParallel(heads, device_ids=[rank])
+            heads = torch.nn.parallel.DistributedDataParallel(
+                heads, device_ids=[rank], find_unused_parameters=heads.tasks is not None)
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank], find_unused_parameters=True)
 
     params = list(model.parameters())
@@ -209,7 +210,7 @@ class Trainer:
     def _head_module(self):
         return self.heads.module if self.world_size > 1 else self.heads
 
-    def _objective(self, noisy_feat, clean, update_discriminator=False):
+    def _objective(self, noisy_feat, clean, update_discriminator=False, info=None):
         with torch.no_grad():
             if self.heads is None:
                 target = self.teacher(clean, mask=False)
@@ -218,7 +219,12 @@ class Trainer:
         loss = self.loss_func(noisy_feat, target)
         components = {"layer24": loss}
         if self.heads is not None:
-            preds = self.heads(noisy_feat, clean.shape[-1])
+            preds = self.heads(noisy_feat, clean.shape[-1], info if info is not None else {})
+            supervised = preds.pop("supervised", None)
+            if supervised:
+                for task, weight in self._head_module().tasks.weights.items():
+                    loss = loss + weight * supervised[task]
+                components.update(supervised)
             terms = auxiliary_losses(preds, extras, self.teacher.weights)
             components.update(terms)
             loss = loss + sum(self.teacher.weights[k] * v for k, v in terms.items())
@@ -236,6 +242,9 @@ class Trainer:
 
     def _accumulate(self, sums, loss, components):
         metrics = dict(total=loss, **components)
+        for task in ("asr", "er"):
+            if task in metrics:
+                metrics[task] = metrics[task].detach() * metrics[task + "_count"]
         values = torch.stack([v.detach() for v in metrics.values()])
         if self.world_size > 1:
             values = reduce_value(values)
@@ -248,6 +257,17 @@ class Trainer:
     def _log_components(self, split, sums, steps, epoch):
         if self.heads is not None:
             averages = {k: v / steps for k, v in sums.items()}
+            # Metric reductions average ranks. Convert label counts to global
+            # totals and report per-labeled-example task losses.
+            for task in ("asr", "er"):
+                key = task + "_count"
+                if key in sums:
+                    averages[key] = round(sums[key] * self.world_size)
+                    if sums[key]:
+                        averages[task] = sums[task] / sums[key]
+                    else:
+                        del averages[task]
+                        print(f"{split} {epoch}: no {task} labels, supervision skipped")
             print(split, epoch, averages)
             for name, value in averages.items():
                 self.writer.add_scalar(f"{split}/{name}", value, epoch)
@@ -330,7 +350,7 @@ class Trainer:
             self.optimizer.zero_grad(set_to_none=True)
             noisy_feat = self.model(noisy, mask=True)  # For PLC, set mask=True
 
-            loss, components = self._objective(noisy_feat, clean, update_discriminator=True)
+            loss, components = self._objective(noisy_feat, clean, update_discriminator=True, info=info)
             total_loss = self._accumulate(sums, loss, components)
 
             loss.backward()
@@ -364,7 +384,7 @@ class Trainer:
             clean = clean.to(self.device)
 
             noisy_feat = self.model(noisy, mask=True)
-            loss, components = self._objective(noisy_feat, clean)
+            loss, components = self._objective(noisy_feat, clean, info=info)
             total_loss = self._accumulate(sums, loss, components)
 
             if self.vocoder is not None and self.rank == 0 and (epoch<self.start_epoch + 10 or epoch %10 == 0) and step <= 10:

@@ -1,6 +1,5 @@
 weights:
   layer1: 0.1
-  layer23: 0.1
   whisper: 0.1
   speaker: 0.1
   waveform: 1.0

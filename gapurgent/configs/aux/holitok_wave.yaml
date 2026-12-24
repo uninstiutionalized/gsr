@@ -1,4 +1,5 @@
 wave_decoder: holitok_16k
+upsample_initial_channel: 1536
 weights:
   mel: 0.45
 gan:

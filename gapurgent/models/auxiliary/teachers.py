@@ -62,6 +62,10 @@ class CleanTargets(nn.Module):
         if not all(math.isfinite(v) and v > 0 for v in self.weights.values()):
             raise ValueError("Set positive finite weights, omit disabled heads")
         self.wave_decoder = getattr(config, "wave_decoder", None)
+        # Unversioned HoliTok configs came from 512-channel checkpoints.
+        self.upsample_initial_channel = getattr(config, "upsample_initial_channel", 512)
+        if hasattr(config, "upsample_initial_channel") and self.wave_decoder != "holitok_16k":
+            raise ValueError("upsample_initial_channel requires holitok_16k")
         if self.wave_decoder is not None:
             if self.wave_decoder not in ("holitok_16k", "bilstm"):
                 raise ValueError("Unknown wave_decoder")
