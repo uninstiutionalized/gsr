@@ -35,6 +35,7 @@ class TestHeads(unittest.TestCase):
         self.t.loss_func = nn.MSELoss()
         self.t.teacher = FakeWavLM()
         self.t.heads = None
+        self.t.gan = None
 
     def test_baseline(self):
         loss, parts = self.t._objective(self.z, self.clean)
@@ -85,6 +86,43 @@ class TestHeads(unittest.TestCase):
         self.assertTrue(torch.isfinite(grad).all() and grad.norm() > 0)
         with self.assertRaises(ValueError):
             wave(self.z, 32000)
+
+    def test_holitok_wave(self):
+        from models.auxiliary.holitok import HoliTokWaveDecoder, FilteredSnakeBeta
+
+        weights = {"mel": .1}
+        teacher = CleanTargets(FakeWavLM(), SimpleNamespace(
+            weights=weights, wave_decoder="holitok_16k"))
+        heads = PredictionHeads(16, teacher)
+        self.assertIsInstance(heads.wave, HoliTokWaveDecoder)
+        self.assertEqual(heads.wave.strides, (5, 4, 2, 2, 2, 2))
+        activation = FilteredSnakeBeta(3)
+        ones = torch.ones(2, 3, 47)
+        torch.testing.assert_close(activation(ones), ones + ones.sin().square(),
+                                   rtol=2e-5, atol=2e-5)
+        z = torch.randn(2, 6, 16, requires_grad=True)
+        length = 6 * 320 + 17
+        pred = heads(z, length)
+        self.assertEqual(pred["waveform"].shape, (2, length))
+        targets = {"waveform": torch.randn(2, length)}
+        terms = auxiliary_losses(pred, targets, weights)
+        self.assertEqual(list(terms), ["mel"])
+        self.assertGreater(terms["mel"].item(), 0.)
+        terms["mel"].backward()
+        self.assertTrue(torch.isfinite(z.grad).all() and z.grad.norm() > 0)
+        for name, param in heads.named_parameters():
+            self.assertTrue(param.grad is not None and torch.isfinite(param.grad).all(), name)
+        with torch.no_grad():
+            heads.eval()
+            torch.testing.assert_close(heads(z, length)["waveform"], pred["waveform"])
+            terms = auxiliary_losses(pred, pred, {"mel": .1, "waveform": .1})
+            self.assertEqual(set(terms), {"mel", "waveform"})
+            self.assertEqual(sum(terms.values()).item(), 0.)
+
+    def test_invalid_decoder(self):
+        for weights, name in [({"layer23": .1}, "holitok_16k"), ({"mel": .1}, "typo")]:
+            with self.assertRaises(ValueError):
+                CleanTargets(FakeWavLM(), SimpleNamespace(weights=weights, wave_decoder=name))
 
     def test_task_heads(self):
         dims = {"speaker": 256, "whisper": 32}

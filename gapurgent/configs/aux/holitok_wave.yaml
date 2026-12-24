@@ -1,0 +1,7 @@
+wave_decoder: holitok_16k
+weights:
+  mel: 0.45
+gan:
+  adversarial: 0.01
+  feature_matching: 0.02
+  lr_ratio: 1.0

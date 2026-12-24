@@ -22,8 +22,16 @@ def main():
     ds = Dataset(**cfg.validation_dataset)
     teacher = WavLM_feat(**cfg.teacher_config)
     student = WavLM_feat(**cfg.student_config).to(args.device).eval()
-    teacher = CleanTargets(teacher, OmegaConf.load(args.aux)).to(args.device)
+    aux = OmegaConf.load(args.aux)
+    teacher = CleanTargets(teacher, aux).to(args.device)
     heads = PredictionHeads(student.cfg.encoder_embed_dim, teacher).to(args.device)
+    weights = dict(teacher.weights)
+    gan = None
+    if aux.get("gan") is not None:
+        from models.auxiliary.gan import WaveGAN
+        gan = WaveGAN(aux.gan, args.device)
+        gan.disc.eval()
+        weights.update(gan.weights)
     for i in range(min(args.steps, len(ds))):
         noisy, clean, _ = ds[i]
         with torch.no_grad():
@@ -36,8 +44,12 @@ def main():
         if not torch.isfinite(base).all() or base.norm() == 0:
             raise ValueError("Invalid primary gradient, check noisy/clean pairing")
         print(f"sample={i} frames={z.size(1)} layer24={loss.item():.5f}")
-        for name, value in auxiliary_losses(pred, targets).items():
-            grad, = torch.autograd.grad(teacher.weights[name] * value, z)
+        terms = auxiliary_losses(pred, targets, teacher.weights)
+        if gan is not None:
+            extra, _ = gan.generator_terms(targets["waveform"], pred["waveform"])
+            terms.update(extra)
+        for j, (name, value) in enumerate(terms.items(), 1):
+            grad, = torch.autograd.grad(weights[name] * value, z, retain_graph=j < len(terms))
             if not torch.isfinite(grad).all() or grad.norm() == 0:
                 raise ValueError(f"Invalid gradient for {name}")
             ratio = grad.norm() / base.norm()

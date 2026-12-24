@@ -3,6 +3,7 @@ import torch
 from torch import nn
 
 from .waveform import WaveDecoder
+from .holitok import HoliTokWaveDecoder
 
 
 class PredictionHeads(nn.Module):
@@ -21,7 +22,10 @@ class PredictionHeads(nn.Module):
                 nn.GELU(),
                 nn.Linear(dim, size),
             )
-        self.wave = WaveDecoder(dim) if "waveform" in targets.weights else None
+        self.wave = None
+        if {"waveform", "mel"}.intersection(targets.weights):
+            kind = getattr(targets, "wave_decoder", None) or "bilstm"
+            self.wave = {"holitok_16k": HoliTokWaveDecoder, "bilstm": WaveDecoder}[kind](dim)
 
     def forward(self, z, length):
         out = {}

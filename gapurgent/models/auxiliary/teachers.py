@@ -56,11 +56,17 @@ class CleanTargets(nn.Module):
         super().__init__()
         self.wavlm = teacher
         self.weights = dict(config.weights)
-        allowed = {"layer1", "layer23", "speaker", "whisper", "waveform"}
+        allowed = {"layer1", "layer23", "speaker", "whisper", "waveform", "mel"}
         if not self.weights or set(self.weights) - allowed:
             raise ValueError(f"Choose a nonempty subset of {sorted(allowed)}")
         if not all(math.isfinite(v) and v > 0 for v in self.weights.values()):
             raise ValueError("Set positive finite weights, omit disabled heads")
+        self.wave_decoder = getattr(config, "wave_decoder", None)
+        if self.wave_decoder is not None:
+            if self.wave_decoder not in ("holitok_16k", "bilstm"):
+                raise ValueError("Unknown wave_decoder")
+            if not {"waveform", "mel"}.intersection(self.weights):
+                raise ValueError("A wave_decoder requires a waveform or mel weight")
         if teacher.output_layer != 24:
             raise ValueError("Expected WavLM-Large L24 as the main teacher")
         self.layers = {f"layer{i}": i for i in (1, 23) if f"layer{i}" in self.weights}
@@ -90,6 +96,6 @@ class CleanTargets(nn.Module):
             out["speaker"] = self.speaker(speaker_fbank(clean))
         if "whisper" in self.weights:
             out["whisper"] = self.whisper(clean)
-        if "waveform" in self.weights:
+        if {"waveform", "mel"}.intersection(self.weights):
             out["waveform"] = clean.detach()
         return feats, out

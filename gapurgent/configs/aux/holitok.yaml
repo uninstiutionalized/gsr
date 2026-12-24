@@ -1,0 +1,10 @@
+wave_decoder: holitok_16k
+weights:
+  mel: 0.45
+  layer23: 0.1
+  speaker: 0.1
+speaker_path: ../weights/wespeaker_resnet34.ts
+gan:
+  adversarial: 0.01
+  feature_matching: 0.02
+  lr_ratio: 1.0

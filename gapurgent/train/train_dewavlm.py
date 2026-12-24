@@ -74,13 +74,14 @@ def run(rank, config, args):
     model = WavLM_feat(**config['student_config']).to(args.device)
 
     heads = None
+    gan = None
     if config.get("auxiliary") is not None:
         if config.samplerate != 16000 or model.output_layer != 24:
             raise ValueError("Auxiliary tasks require 16 kHz and L24 student features")
         # Persist the head layout in run metadata and checkpoints. Refuse
         # old 256-wide runs before writing any files in their directories.
         aux = config.auxiliary
-        if set(aux.weights) - {"waveform"}:
+        if set(aux.weights) - {"waveform", "mel"}:
             if aux.get("feature_version", PredictionHeads.feature_version) != PredictionHeads.feature_version:
                 raise ValueError("Unsupported feature head version")
             aux.feature_version = PredictionHeads.feature_version
@@ -88,6 +89,11 @@ def run(rank, config, args):
         with torch.random.fork_rng(devices=[]):
             teacher = CleanTargets(teacher, config.auxiliary).to(args.device)
             heads = PredictionHeads(model.cfg.encoder_embed_dim, teacher).to(args.device)
+            if aux.get("gan") is not None:
+                from models.auxiliary.gan import WaveGAN
+                if heads.wave is None:
+                    raise ValueError("GAN requires an active waveform decoder")
+                gan = WaveGAN(aux.gan, args.device, rank if args.world_size > 1 else None)
 
     if args.world_size > 1:
         if heads is not None:
@@ -105,7 +111,7 @@ def run(rank, config, args):
     trainer = Trainer(config=config, model=[model, teacher, vocoder],
                       optimizer=optimizer, scheduler=scheduler, loss_func=loss,
                       train_dataloader=train_dataloader, validation_dataloader=validation_dataloader,
-                      train_sampler=train_sampler, args=args, heads=heads)
+                      train_sampler=train_sampler, args=args, heads=heads, gan=gan)
 
     trainer.train()
 
@@ -115,9 +121,10 @@ def run(rank, config, args):
 
 class Trainer:
     def __init__(self, config, model, optimizer, scheduler, loss_func,
-                 train_dataloader, validation_dataloader, train_sampler, args, heads=None):
+                 train_dataloader, validation_dataloader, train_sampler, args, heads=None, gan=None):
         self.config = config
         self.heads = heads
+        self.gan = gan
         self.aux = OmegaConf.to_container(config.auxiliary, resolve=True) if heads is not None else None
         self.model = model[0]
         self.teacher = model[1]
@@ -189,16 +196,20 @@ class Trainer:
         self.model.train()
         if self.heads is not None:
             self.heads.train()
+        if self.gan is not None:
+            self.gan.disc.train()
 
     def _set_eval_mode(self):
         self.model.eval()
         if self.heads is not None:
             self.heads.eval()
+        if self.gan is not None:
+            self.gan.disc.eval()
 
     def _head_module(self):
         return self.heads.module if self.world_size > 1 else self.heads
 
-    def _objective(self, noisy_feat, clean):
+    def _objective(self, noisy_feat, clean, update_discriminator=False):
         with torch.no_grad():
             if self.heads is None:
                 target = self.teacher(clean, mask=False)
@@ -208,9 +219,19 @@ class Trainer:
         components = {"layer24": loss}
         if self.heads is not None:
             preds = self.heads(noisy_feat, clean.shape[-1])
-            terms = auxiliary_losses(preds, extras)
+            terms = auxiliary_losses(preds, extras, self.teacher.weights)
             components.update(terms)
             loss = loss + sum(self.teacher.weights[k] * v for k, v in terms.items())
+            if self.gan is not None:
+                real, fake = extras["waveform"], preds["waveform"]
+                if update_discriminator:
+                    d_loss = self.gan.update(real, fake, self.optimizer.param_groups[0]["lr"],
+                                             self.clip_grad_norm_value)
+                adversarial, d_metric = self.gan.generator_terms(real, fake)
+                components.update(adversarial)
+                # D is optimized separately and must never enter G's total loss.
+                components["discriminator"] = d_loss if update_discriminator else d_metric
+                loss = loss + sum(self.gan.weights[k] * v for k, v in adversarial.items())
         return loss, components
 
     def _accumulate(self, sums, loss, components):
@@ -241,6 +262,8 @@ class Trainer:
         if self.heads is not None:
             state_dict["heads"] = self._head_module().state_dict()
             state_dict["auxiliary"] = self.aux
+        if self.gan is not None:
+            state_dict["gan"] = self.gan.state_dict()
         if not np.isfinite(score):
             raise FloatingPointError(f"Non-finite validation score: {score}")
         improved = score < self.best_score
@@ -281,6 +304,8 @@ class Trainer:
             raise ValueError("Resume requires matching auxiliary settings and head version. For older 256-wide heads use 3f5edfd.")
         if self.heads is not None:
             self._head_module().load_state_dict(checkpoint["heads"])
+        if self.gan is not None:
+            self.gan.load_state_dict(checkpoint["gan"])
         self.best_score = checkpoint.get('best_score', float('inf'))
         self.start_epoch = checkpoint['epoch'] + 1
         self.optimizer.load_state_dict(checkpoint['optimizer'])
@@ -302,14 +327,15 @@ class Trainer:
             noisy = noisy.to(self.device)     # (B, L)
             clean = clean.to(self.device)
 
+            self.optimizer.zero_grad(set_to_none=True)
             noisy_feat = self.model(noisy, mask=True)  # For PLC, set mask=True
 
-            loss, components = self._objective(noisy_feat, clean)
+            loss, components = self._objective(noisy_feat, clean, update_discriminator=True)
             total_loss = self._accumulate(sums, loss, components)
 
-            self.optimizer.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.optimizer.param_groups[0]["params"], self.clip_grad_norm_value)
+            torch.nn.utils.clip_grad_norm_(self.optimizer.param_groups[0]["params"], self.clip_grad_norm_value,
+                                           error_if_nonfinite=True)
             self.optimizer.step()
 
             self.scheduler.step()
