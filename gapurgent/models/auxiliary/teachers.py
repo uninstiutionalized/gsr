@@ -1,4 +1,4 @@
-"""Optional training-only prediction heads on continuous DeWavLM frames."""
+"""Frozen teachers for clean frame and utterance targets."""
 import math
 
 import torch
@@ -93,75 +93,3 @@ class CleanTargets(nn.Module):
         if "waveform" in self.weights:
             out["waveform"] = clean.detach()
         return feats, out
-
-
-class WaveDecoder(nn.Module):
-    """BiLSTM followed by the inverse of the seven WavLM analysis strides."""
-    def __init__(self, dim):
-        super().__init__()
-        self.rnn = nn.LSTM(dim, 128, bidirectional=True, batch_first=True)
-        channels = [256, 128, 64, 32, 16, 8, 4, 1]
-        layers = []
-        for i, (kernel, stride) in enumerate([(2, 2)] * 2 + [(3, 2)] * 4 + [(10, 5)]):
-            layers.append(nn.ConvTranspose1d(channels[i], channels[i+1], kernel, stride))
-            if channels[i+1] != 1:
-                layers.append(nn.GELU())
-        self.decoder = nn.Sequential(*layers)
-        # Default tiny kernels followed by six GELUs attenuate the signal at z.
-        for layer in self.decoder:
-            if isinstance(layer, nn.ConvTranspose1d):
-                nn.init.kaiming_uniform_(layer.weight, nonlinearity="linear")
-                nn.init.zeros_(layer.bias)
-
-    def forward(self, z, length):
-        x, _ = self.rnn(z)
-        # WavLM_feat pads/crops to T*320 + 80. Never stretch the target in time.
-        if length > x.size(1) * 320 + 80:
-            x = F.pad(x.transpose(1, 2), (0, 1), mode="replicate").transpose(1, 2)
-        return self.decoder(x.transpose(1, 2))[:, 0, :length]
-
-
-class PredictionHeads(nn.Module):
-    feature_version = "ln_mlp_cosine_v2"
-
-    def __init__(self, dim, targets):
-        super().__init__()
-        self.proj = nn.ModuleDict()
-        for name, size in targets.dims.items():
-            width = dim * 2 if name == "speaker" else dim
-            # One independent projector per teacher. Match the student width
-            # (1024 for WavLM-Large) even for pooled mean + std inputs.
-            self.proj[name] = nn.Sequential(
-                nn.LayerNorm(width),
-                nn.Linear(width, dim),
-                nn.GELU(),
-                nn.Linear(dim, size),
-            )
-        self.wave = WaveDecoder(dim) if "waveform" in targets.weights else None
-
-    def forward(self, z, length):
-        out = {}
-        for name, head in self.proj.items():
-            x = z
-            if name == "speaker":
-                x = torch.cat((z.mean(1), z.std(1, unbiased=False)), dim=-1)
-            out[name] = head(x)
-        if self.wave is not None:
-            out["waveform"] = self.wave(z, length)
-        return out
-
-
-def auxiliary_losses(predictions, targets):
-    losses = {}
-    for name, pred in predictions.items():
-        target = targets[name]
-        if name == "whisper" and target.size(1) != pred.size(1):
-            target = F.interpolate(target.transpose(1, 2), size=pred.size(1),
-                                   mode="linear", align_corners=False).transpose(1, 2)
-        if pred.shape != target.shape:
-            raise ValueError(f"{name}: {pred.shape} vs {target.shape}")
-        if name == "waveform":
-            losses[name] = F.l1_loss(pred, target)
-        else:
-            losses[name] = (1 - F.cosine_similarity(pred, target, dim=-1)).mean()
-    return losses

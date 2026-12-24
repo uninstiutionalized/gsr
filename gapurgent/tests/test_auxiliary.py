@@ -63,6 +63,29 @@ class TestHeads(unittest.TestCase):
             pred = self.t.heads.wave(torch.randn(1, n // 320, 16), n)
             self.assertEqual(pred.shape, (1, n))
 
+    def test_waveform_only(self):
+        weights = {"waveform": 1.0}
+        teacher = CleanTargets(FakeWavLM(), SimpleNamespace(weights=weights))
+        heads = PredictionHeads(16, teacher)
+        self.assertFalse(heads.proj)
+        _, targets = teacher(self.clean)
+        self.assertFalse(targets["waveform"].requires_grad)
+        pred = heads(self.z, 16000)
+        self.assertEqual(list(pred), ["waveform"])
+        wave = heads.wave
+        self.assertTrue(wave.rnn.bidirectional)
+        layers = [m for m in wave.decoder if isinstance(m, nn.ConvTranspose1d)]
+        self.assertEqual([m.stride[0] for m in layers], [2, 2, 2, 2, 2, 2, 5])
+        with torch.no_grad():
+            raw = wave.decoder(wave.rnn(self.z)[0].transpose(1, 2))
+            self.assertEqual(raw.shape, (2, 1, 16080))
+            torch.testing.assert_close(pred["waveform"], raw[:, 0, :16000])
+        loss = auxiliary_losses(pred, targets)["waveform"]
+        grad, = torch.autograd.grad(loss, self.z)
+        self.assertTrue(torch.isfinite(grad).all() and grad.norm() > 0)
+        with self.assertRaises(ValueError):
+            wave(self.z, 32000)
+
     def test_task_heads(self):
         dims = {"speaker": 256, "whisper": 32}
         heads = PredictionHeads(16, SimpleNamespace(dims=dims, weights=dims))

@@ -19,6 +19,34 @@
 - WavLM L1、L23、L24 共用一次 clean 前向。Whisper 使用片段实际长度的位置编码，未补满 30 秒，与标准长上下文提取有差异。默认两者均为每秒 50 帧，帧数不同时线性对齐 Whisper 特征。
 - YAML 中仅列启用的目标，权重须为正。特征项各 0.1、波形项 1.0 是实验初值。训练日志保存加权总损失及各项原始损失。best_model.tar 统一按验证集 L24 MSE 选择。
 
+## 训练代码入口
+
+| 文件 | 职责 |
+| --- | --- |
+| [teachers.py](models/auxiliary/teachers.py) | 冻结的 WavLM、Whisper、WeSpeaker 与 clean 目标 |
+| [heads.py](models/auxiliary/heads.py) | 帧级、句级投影和可选波形分支 |
+| [waveform.py](models/auxiliary/waveform.py) | 从学生表征预测单声道波形 |
+| [losses.py](models/auxiliary/losses.py) | 计算各辅助项的原始损失 |
+| [train_dewavlm.py](train/train_dewavlm.py) | 合并 L24 主损失、辅助权重、训练及检查点 |
+
+## Clean 波形头
+
+`wave.yaml` 启用波形头和原始 L24 主目标。`all_heads.yaml` 同时启用四个特征头与波形头。`multi.yaml` 仅增加 Whisper 和 WeSpeaker 两个特征头。
+
+```text
+noisy 16 kHz → DeWavLM L24 [B,T,1024]  (50 Hz)
+             → BiLSTM [B,T,256]         (128 per direction)
+             → transpose [B,256,T]
+             → 7 × ConvTranspose1d
+             → [B,1,320*T+80] → crop → [B,L] → L1 vs clean
+```
+
+七层卷积的通道数依次为 256 → 128 → 64 → 32 → 16 → 8 → 4 → 1。卷积核为 2、2、3、3、3、3、10，步幅为 2、2、2、2、2、2、5。前六层使用 GELU，末层线性输出。整头共 1,272,069 个参数。双向 LSTM 会使用未来帧，适用于离线实验。
+
+以 4 秒片段为例，200 帧产生 64,080 个采样点，保留前 64,000 点。对于尾部余数超过 80 点的非整帧片段，先复制最后一帧 LSTM 输出再解码和裁剪。预测头仅接收学生表征和目标长度，clean 波形仅参与计算损失。波形参数保存在训练检查点的 `heads` 下，键名前缀为 `wave.`。导出给 SUPERB 的学生不包含解码器。
+
+[RobustDistiller 第 2 节](https://arxiv.org/pdf/2302.09437#page=2) 启发了这条辅助训练分支。作为对照，[HoliTok 第 3 节](https://arxiv.org/pdf/2605.29948#page=3) 用 BigVGAN 风格解码器将 25 Hz 潜变量重建到 48 kHz，[官方配置](https://github.com/bovod-sjtu/HoliTok/blob/main/holitok/presets.py) 的六级上采样倍率为 10、6、4、2、2、2。其训练包含多尺度 Mel、对抗和特征匹配损失。当前 GSR 只实现了上述轻量波形头。
+
 ## d14 复现
 
 先按 [D14.md](D14.md) 准备基础环境和数据。在 gapurgent 目录执行。setup_aux_d14.sh 使用机器已有的 OpenAI Whisper 和 pyannote WeSpeaker 权重，运行时不联网。需要更换来源时可设置 WHISPER_CKPT、WESPEAKER_CKPT。已有的目标文件会保留。其他机器需在训练环境安装 openai-whisper（这里为 20250625），说话人模型仅在首次转换时依赖 pyannote.audio。只跑 acoustic 或 wave 时可跳过外部教师准备。
