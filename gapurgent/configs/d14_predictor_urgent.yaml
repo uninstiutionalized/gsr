@@ -1,0 +1,58 @@
+predictor_config:
+  fft_len: 0.032
+  hop_len: 0.016
+  win_len: 0.032
+  n_srcs: 1
+  n_imics: 1
+  n_layers: 10
+  lstm_hidden_units: 200
+  attn_n_head: 8
+  attn_qk_output_channel: 4
+  emb_dim: 96
+  emb_ks: 4
+  emb_hs: 1
+  activation: prelu
+  eps: 1e-5
+DDP:
+  world_size: 2
+optimizer:
+  lr: 0.001
+scheduler:
+  warmup_steps: 10000
+  decay_until_step: 110000
+  max_lr: 1e-4
+  min_lr: 1e-6
+samplerate: 16000
+train_dataset:
+  pipeline: urgent
+  cfg_yaml: configs/d14_sim_train.yaml
+  mode: train
+  default_fs: 16000
+  wav_len: 1
+  random_start: true
+  num_per_epoch: 2
+train_dataloader:
+  batch_size: 1
+  num_workers: 0
+  pin_memory: true
+  drop_last: true
+validation_dataset:
+  pipeline: urgent
+  cfg_yaml: configs/d14_sim_validation.yaml
+  mode: validation
+  default_fs: 16000
+  wav_len: 1
+  random_start: false
+  num_per_epoch: 1
+validation_dataloader:
+  batch_size: 1
+  num_workers: 0
+  pin_memory: true
+  drop_last: true
+trainer:
+  epochs: 1
+  save_checkpoint_interval: 10
+  clip_grad_norm_value: 3.0
+  exp_path: ../runs/predictor_smoke_urgent
+  resume: false
+  resume_datetime: 2025-09-27-23h05m

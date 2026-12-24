@@ -1,0 +1,62 @@
+teacher_config:
+  wavlm_ckpt_path: ../weights/WavLM-Large.pt
+  output_layer: 24
+  load_pretrained: true
+  frozen: true
+student_config:
+  wavlm_ckpt_path: ../weights/WavLM-Large.pt
+  output_layer: 24
+  load_pretrained: true
+  frozen: false
+vocoder_config: null
+DDP:
+  world_size: 2
+optimizer:
+  lr: 2e-6
+scheduler:
+  warmup_steps: 10000
+  decay_until_step: 110000
+  max_lr: 1e-4
+  min_lr: 1e-6
+samplerate: 16000
+train_dataset:
+  pipeline: dream
+  mode: train
+  default_fs: 16000
+  policy: configs/v2_stage1_balanced_16k.yaml
+  manifest: ../data/train.tsv
+  wav_len: 1
+  num_per_epoch: 2
+  sources:
+  - ears
+  - libritts
+  - dns_read_speech
+train_dataloader:
+  batch_size: 1
+  num_workers: 0
+  pin_memory: true
+  drop_last: true
+validation_dataset:
+  pipeline: dream
+  mode: validation
+  default_fs: 16000
+  policy: configs/v2_stage1_balanced_16k.yaml
+  manifest: ../data/validation.tsv
+  wav_len: 1
+  num_per_epoch: 1
+  sources:
+  - ears
+  - libritts
+  - dns_read_speech
+validation_dataloader:
+  batch_size: 1
+  num_workers: 0
+  pin_memory: true
+  drop_last: true
+trainer:
+  epochs: 1
+  save_checkpoint_interval: 10
+  clip_grad_norm_value: 3.0
+  exp_path: ../runs/dewavlm_smoke
+  resume: false
+  resume_datetime: 2026-03-12-14h49m

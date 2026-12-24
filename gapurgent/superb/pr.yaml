@@ -1,0 +1,69 @@
+runner:
+  total_steps: 100000
+  gradient_clipping: 1
+  gradient_accumulate_steps: 2
+  log_step: 100
+  eval_step: 1000
+  save_step: 100
+  max_keep: 1
+  eval_dataloaders:
+  - dev
+optimizer:
+  name: TorchOptim
+  torch_optim_name: Adam
+  lr: 0.01
+downstream_expert:
+  corpus:
+    name: libriphone
+    path: /hpc_stor03/sjtu_home/yiwei.guo/datasets/LibriSpeech
+    lexicon:
+    - /aistor/hpc_stor03/sjtu_home/guanyu.chen/WORK/gsr/reference/s3prl/s3prl/downstream/ctc/lexicon/librispeech-lexicon-200k-g2p.txt
+    - /aistor/hpc_stor03/sjtu_home/guanyu.chen/WORK/gsr/reference/s3prl/s3prl/downstream/ctc/lexicon/librispeech-lexicon-allothers-g2p.txt
+    train:
+    - train-clean-100
+    dev:
+    - dev-clean
+    test:
+    - test-clean
+    bucketing: true
+    batch_size: 16
+    num_workers: 4
+  text:
+    mode: word
+    vocab_file: /aistor/hpc_stor03/sjtu_home/guanyu.chen/WORK/gsr/reference/s3prl/s3prl/downstream/ctc/vocab/phoneme.txt
+  model:
+    project_dim: 256
+    zero_infinity: true
+    select: FrameLevel
+    Wav2Letter:
+      total_rate: 320
+    RNNs:
+      total_rate: 320
+      module: LSTM
+      bidirection: true
+      dim:
+      - 1024
+      - 1024
+      - 1024
+      dropout:
+      - 0.2
+      - 0.2
+      - 0.2
+      layer_norm:
+      - true
+      - true
+      - true
+      proj:
+      - true
+      - true
+      - true
+      sample_rate:
+      - 1
+      - 1
+      - 1
+      sample_style: concat
+  save_best_on:
+  - dev
+  metric_higher_better: false
+  metric:
+  - per

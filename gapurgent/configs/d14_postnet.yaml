@@ -1,0 +1,105 @@
+encoder_config:
+  wavlm_ckpt_path: ../weights/gap/DeWavLM-Omni.pt
+  output_layer:
+  - 1
+  - 24
+adapter_config:
+  model_ckpt: ../weights/gap/Adapter.pt
+decoder_config:
+  model_ckpt: ../weights/gap/Vocoder.pt
+predictor_config:
+  model_ckpt: ../weights/gap/Predictor.pt
+postnet_config:
+  n_imics: 2
+  n_layers: 5
+  lstm_hidden_units: 100
+  attn_n_head: 4
+  attn_qk_output_channel: 2
+  emb_dim: 96
+stft_config:
+  n_fft: 1280
+  hop_length: 320
+  win_length: 1280
+discriminator_config:
+  mpd:
+    mpd_reshapes:
+    - 2
+    - 3
+    - 5
+    - 7
+    - 11
+  mbd:
+    mbd_fft_sizes:
+    - 2048
+    - 1024
+    - 512
+DDP:
+  world_size: 4
+optimizer:
+  lr: 1e-6
+scheduler:
+  warmup_steps: 5000
+  decay_until_step: 60000
+  max_lr: 4e-6
+  min_lr: 1e-6
+loss:
+  sampling_rate: 48000
+  n_mels:
+  - 5
+  - 10
+  - 20
+  - 40
+  - 80
+  - 160
+  - 320
+  window_lengths:
+  - 32
+  - 64
+  - 128
+  - 256
+  - 512
+  - 1024
+  - 2048
+  mag_weight: 0.0
+  log_weight: 1.0
+  pow: 1.0
+  weight: 1.0
+  window_type: hann
+coeff:
+  recons: 15
+  adv: 1
+  feat: 1
+samplerate: 48000
+train_dataset:
+  pipeline: dream
+  mode: train
+  default_fs: 48000
+  policy: configs/v2_stage1_balanced.yaml
+  manifest: ../data/train.tsv
+  wav_len: 4
+  num_per_epoch: 40000
+train_dataloader:
+  batch_size: 1
+  num_workers: 4
+  pin_memory: true
+  drop_last: true
+validation_dataset:
+  pipeline: dream
+  mode: validation
+  default_fs: 48000
+  policy: configs/v2_stage1_balanced.yaml
+  manifest: ../data/validation.tsv
+  wav_len: 4
+  num_per_epoch: 1000
+validation_dataloader:
+  batch_size: 1
+  num_workers: 4
+  pin_memory: true
+  drop_last: true
+trainer:
+  epochs: 10
+  save_checkpoint_interval: 1
+  clip_grad_norm_value: 3.0
+  exp_path: ../runs/postnet
+  resume: false
+  resume_datetime: 2025-11-08-17h01m

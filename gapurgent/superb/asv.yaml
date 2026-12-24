@@ -1,0 +1,48 @@
+runner:
+  total_steps: 200000
+  gradient_clipping: 1000.0
+  gradient_accumulate_steps: 5
+  log_step: 500
+  eval_step: 10000
+  save_step: 10000
+  max_keep: 20
+  eval_dataloaders: []
+optimizer:
+  name: TorchOptim
+  torch_optim_name: AdamW
+  lr: 0.0001
+downstream_expert:
+  datarc:
+    vad_config:
+      min_sec: 32000
+    file_path: /hpc_stor03/sjtu_home/yiwei.guo/datasets/VoxCeleb1/dev_test_split
+    train_meta_data: /aistor/hpc_stor03/sjtu_home/guanyu.chen/WORK/gsr/reference/s3prl/s3prl/downstream/sv_voxceleb1/dev_meta_data/dev_speaker_ids.txt
+    dev_meta_data: /aistor/hpc_stor03/sjtu_home/guanyu.chen/WORK/gsr/reference/s3prl/s3prl/downstream/sv_voxceleb1/dev_meta_data/dev_meta_data.txt
+    test_meta_data: /aistor/hpc_stor03/sjtu_home/guanyu.chen/WORK/gsr/reference/s3prl/s3prl/downstream/sv_voxceleb1/voxceleb1_test_v2.txt
+    max_timestep: 128000
+    train_batch_size: 10
+    eval_batch_size: 1
+    num_workers: 4
+  modelrc:
+    module: XVector
+    input_dim: 512
+    agg_module: SP
+    utter_module: UtteranceExtractor
+    module_config:
+      XVector:
+        agg_dim: 1500
+        dropout_p: 0.0
+        batch_norm: false
+      Identity:
+        no_args: true
+    ObjectiveLoss: AMSoftmaxLoss
+    LossConfig:
+      SoftmaxLoss:
+        no_args: true
+      AMSoftmaxLoss:
+        s: 30.0
+        m: 0.4
+      AAMSoftmaxLoss:
+        s: 15
+        m: 0.3
+        easy_margin: false
