@@ -25,6 +25,6 @@ for path in required:
     if not ready:
         missing.append(path)
 if missing:
-    raise SystemExit("Missing files. See AUXILIARY.md for model identifiers and paths.")
+    raise SystemExit("Missing files. See WEIGHTS.md for model identifiers and paths.")
 print("All expected files are present. Contents are checked on load.")
 PY

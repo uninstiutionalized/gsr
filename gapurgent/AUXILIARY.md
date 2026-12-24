@@ -33,16 +33,7 @@
 
 ## 需要的权重和代码
 
-所有路径相对 D14 的 `~/WORK/gsr/gapurgent`。代码只读取本地文件。用 `bash setup_aux_d14.sh` 检查主配置，它不会下载权重。
-
-| 用途 | 来源 | 本地位置 |
-| --- | --- | --- |
-| 学生初始化和冻结的 L24 教师 | WavLM Large，沿用已有权重 | `../weights/WavLM-Large.pt` |
-| ASR、ER 的共享解码器 | [Qwen/Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B/tree/main) 基座版 | `../weights/Qwen2.5-0.5B/`，含 `config.json`、`model.safetensors`、`tokenizer.json` 和 `tokenizer_config.json` |
-| 冻结说话人教师 | [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb/tree/main)，192 维 | `../weights/spkrec-ecapa-voxceleb/embedding_model.ckpt` |
-| 监督编码器 | [官方 SuperviseEncoder](https://github.com/bovod-sjtu/HoliTok/blob/5838bdaeff2baab73b2c693ec0b36118c3b06c4d/holitok/runtime/semantic.py)，从头训练 | 不需要 HoliTok 的 model.pt 或 semantic.pt |
-
-波形生成器、判别器、投影层和任务标识随机初始化。主配置不使用 L23、Whisper 或额外的波形级说话人损失。Whisper 只用于独立蒸馏对照。
+见[主实验权重清单](WEIGHTS.md)，其中列出了模型来源、文件名、本地路径与可选对照。从 gapurgent 运行 `bash setup_aux_d14.sh` 可离线检查主配置。
 
 ### 语义监督
 
