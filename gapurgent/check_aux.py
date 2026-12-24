@@ -25,6 +25,8 @@ def main():
     aux = OmegaConf.load(args.aux)
     teacher = CleanTargets(teacher, aux).to(args.device)
     heads = PredictionHeads(student.cfg.encoder_embed_dim, teacher).to(args.device)
+    if aux.get("supervision") is not None:
+        print("Feature/GAN gradients only. Test labeled Qwen supervision via tests/test_tasks.py.")
     weights = dict(teacher.weights)
     gan = None
     if aux.get("gan") is not None:

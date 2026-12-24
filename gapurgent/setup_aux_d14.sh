@@ -1,28 +1,30 @@
 #!/usr/bin/env bash
-# Optional offline teachers for configs/aux/multi.yaml on d14.
+# Offline preflight only. No weight downloads, symlinks, or checkpoint conversion.
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p ../weights
-base="${GAP_CONDA:-$HOME/miniconda3/envs}"
-whisper="${WHISPER_CKPT:-/hpc_stor03/sjtu_home/yiwei.guo/remote/code/dream-gsr/ckpts/whisper/large-v3.pt}"
-if [[ ! -e ../weights/whisper-large-v3.pt ]]; then
-    test -r "$whisper" || { echo "Set WHISPER_CKPT to a local OpenAI Whisper file" >&2; exit 1; }
-    ln -s "$whisper" ../weights/whisper-large-v3.pt
-fi
-if [[ ! -e ../weights/wespeaker_resnet34.ts ]]; then
-    if [[ -z "${WESPEAKER_CKPT:-}" ]]; then
-        shopt -s nullglob
-        matches=("$HOME"/.cache/huggingface/hub/models--pyannote--speaker-diarization-community-1/snapshots/*/embedding/pytorch_model.bin)
-        if (( ${#matches[@]} != 1 )); then
-            echo "Set WESPEAKER_CKPT to a local pyannote WeSpeaker checkpoint" >&2
-            exit 1
-        fi
-        WESPEAKER_CKPT="${matches[0]}"
-    fi
-    CUDA_VISIBLE_DEVICES='' "$base/longaudio_agent/bin/python" export_speaker.py \
-        "$WESPEAKER_CKPT" ../weights/wespeaker_resnet34.ts
-fi
-test -r ../weights/whisper-large-v3.pt
-../gap-env/bin/python -B -c 'import torch, whisper
-torch.jit.load("../weights/wespeaker_resnet34.ts", map_location="cpu")
-print("Local teachers ready")'
+export HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
+../gap-env/bin/python - "${1:-configs/aux/holitok.yaml}" <<'PY'
+from pathlib import Path
+from sys import argv
+from omegaconf import OmegaConf
+
+cfg = OmegaConf.load(argv[1])
+required = [Path("../weights/WavLM-Large.pt")]
+if "speaker" in cfg.weights:
+    required.append(Path(cfg.speaker_path))
+if "whisper" in cfg.weights:
+    required.append(Path(cfg.whisper_path))
+if "supervision" in cfg:
+    folder = Path(cfg.supervision.qwen_path)
+    required.extend(folder / name for name in (
+        "config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"))
+missing = []
+for path in required:
+    ready = path.is_file() and path.stat().st_size > 0
+    print("present" if ready else "missing", path)
+    if not ready:
+        missing.append(path)
+if missing:
+    raise SystemExit("Missing files. See AUXILIARY.md for model identifiers and paths.")
+print("All expected files are present. Contents are checked on load.")
+PY

@@ -1,0 +1,7 @@
+# Install alongside the existing d14 PyTorch 2.8 training environment.
+holitok @ https://codeload.github.com/bovod-sjtu/HoliTok/tar.gz/5838bdaeff2baab73b2c693ec0b36118c3b06c4d
+transformers==4.46.3
+speechbrain==1.0.3
+json5==0.10.0
+HyperPyYAML==1.2.2
+ruamel.yaml==0.18.10

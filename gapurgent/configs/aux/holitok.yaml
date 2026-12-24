@@ -3,17 +3,17 @@ upsample_initial_channel: 1536
 weights:
   mel: 0.45
   speaker: 0.1
-speaker_path: ../weights/wespeaker_resnet34.ts
+speaker_path: ../weights/spkrec-ecapa-voxceleb/embedding_model.ckpt
 gan:
   adversarial: 0.01
   feature_matching: 0.02
   lr_ratio: 1.0
-# Optional labels in batch info. Skip missing tasks independently.
-tasks:
-  asr:
-    weight: 0.1
-    vocab_size: 257  # example: 0 blank, 1..256 UTF-8 bytes + 1
-    blank_id: 0
-  er:
-    weight: 0.1
-    num_classes: 5  # configurable, no fixed label mapping
+# One conditional language model for both ASR and ER.
+supervision:
+  weight: 1.0
+  qwen_path: ../weights/Qwen2.5-0.5B
+  encoder:
+    hidden_size: 1536
+    num_heads: 16
+    num_layers: 24
+    ffn_hidden_size: 6144

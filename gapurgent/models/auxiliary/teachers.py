@@ -6,16 +6,29 @@ from torch import nn
 from torch.nn import functional as F
 
 
-def speaker_fbank(clean):
-    """Match pyannote WeSpeaker's mono 16 kHz front end."""
-    from torchaudio.compliance.kaldi import fbank
+class XVectorTeacher(nn.Module):
+    """Frozen 192-D x-vectors from speechbrain/spkrec-ecapa-voxceleb."""
+    dim = 192
 
-    def extract(wav):
-        return fbank(wav, num_mel_bins=80, window_type="hamming", dither=0.0,
-                     frame_length=25, frame_shift=10, sample_frequency=16000)
+    def __init__(self, path):
+        super().__init__()
+        from speechbrain.lobes.features import Fbank
+        from speechbrain.lobes.models.ECAPA_TDNN import ECAPA_TDNN
+        from speechbrain.processing.features import InputNormalization
 
-    x = torch.vmap(extract)(clean[:, None] * 32768)
-    return x - x.mean(dim=1, keepdim=True)
+        self.features = Fbank(n_mels=80, sample_rate=16000)
+        self.normalize = InputNormalization(norm_type="sentence", std_norm=False)
+        self.model = ECAPA_TDNN(input_size=80, channels=[1024, 1024, 1024, 1024, 3072],
+                               kernel_sizes=[5, 3, 3, 3, 1], dilations=[1, 2, 3, 4, 1],
+                               attention_channels=128, lin_neurons=self.dim)
+        self.model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+        self.requires_grad_(False).eval()
+
+    @torch.no_grad()
+    def forward(self, clean):
+        lengths = clean.new_ones(len(clean))
+        fbank = self.normalize(self.features(clean), lengths)
+        return self.model(fbank, lengths=lengths).squeeze(1)
 
 
 class WhisperFrames(nn.Module):
@@ -78,8 +91,8 @@ class CleanTargets(nn.Module):
             teacher.output_layer = [24, *self.layers.values()]
         self.dims = {k: teacher.cfg.encoder_embed_dim for k in self.layers}
         if "speaker" in self.weights:
-            self.speaker = torch.jit.load(config.speaker_path, map_location="cpu")
-            self.dims["speaker"] = 256
+            self.speaker = XVectorTeacher(config.speaker_path)
+            self.dims["speaker"] = self.speaker.dim
         if "whisper" in self.weights:
             self.whisper = WhisperFrames(config.whisper_path)
             self.dims["whisper"] = self.whisper.dim
@@ -97,7 +110,7 @@ class CleanTargets(nn.Module):
             feats, *extra = feats
             out.update(zip(self.layers, extra))
         if "speaker" in self.weights:
-            out["speaker"] = self.speaker(speaker_fbank(clean))
+            out["speaker"] = self.speaker(clean)
         if "whisper" in self.weights:
             out["whisper"] = self.whisper(clean)
         if {"waveform", "mel"}.intersection(self.weights):

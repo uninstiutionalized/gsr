@@ -1,5 +1,5 @@
 weights:
   whisper: 0.1
   speaker: 0.1
-speaker_path: ../weights/wespeaker_resnet34.ts
+speaker_path: ../weights/spkrec-ecapa-voxceleb/embedding_model.ckpt
 whisper_path: ../weights/whisper-large-v3.pt

@@ -2,10 +2,10 @@
 
 from .heads import PredictionHeads
 from .losses import auxiliary_losses
-from .teachers import CleanTargets, WhisperFrames, speaker_fbank
+from .teachers import CleanTargets, WhisperFrames, XVectorTeacher
 from .waveform import WaveDecoder
 
 __all__ = [
     "CleanTargets", "PredictionHeads", "WaveDecoder", "WhisperFrames",
-    "auxiliary_losses", "speaker_fbank",
+    "auxiliary_losses", "XVectorTeacher",
 ]

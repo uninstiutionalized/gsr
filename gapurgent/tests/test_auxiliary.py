@@ -125,16 +125,16 @@ class TestHeads(unittest.TestCase):
                 CleanTargets(FakeWavLM(), SimpleNamespace(weights=weights, wave_decoder=name))
 
     def test_task_heads(self):
-        dims = {"speaker": 256, "whisper": 32}
+        dims = {"speaker": 192, "whisper": 32}
         heads = PredictionHeads(16, SimpleNamespace(dims=dims, weights=dims))
         pred = heads(self.z, 16000)
-        targets = {"speaker": torch.randn(2, 256), "whisper": torch.randn(2, 51, 32)}
+        targets = {"speaker": torch.randn(2, 192), "whisper": torch.randn(2, 51, 32)}
         for loss in auxiliary_losses(pred, targets).values():
             grad, = torch.autograd.grad(loss, self.z, retain_graph=True)
             self.assertTrue(torch.isfinite(grad).all() and grad.norm() > 0)
 
     def test_feature_projectors(self):
-        dims = {"layer1": 1024, "layer23": 1024, "whisper": 1280, "speaker": 256}
+        dims = {"layer1": 1024, "layer23": 1024, "whisper": 1280, "speaker": 192}
         heads = PredictionHeads(1024, SimpleNamespace(dims=dims, weights=dims))
         z = torch.randn(2, 3, 1024)
         pred = heads(z, 960)

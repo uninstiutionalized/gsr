@@ -81,14 +81,16 @@ def run(rank, config, args):
         # Persist the head layout in run metadata and checkpoints. Refuse
         # old 256-wide runs before writing any files in their directories.
         aux = config.auxiliary
-        if set(aux.weights) - {"waveform", "mel"}:
+        if "tasks" in aux:
+            raise ValueError("Use the shared supervision configuration in holitok.yaml")
+        if set(aux.weights) - {"waveform", "mel"} or "supervision" in aux:
             if aux.get("feature_version", PredictionHeads.feature_version) != PredictionHeads.feature_version:
                 raise ValueError("Unsupported feature head version")
             aux.feature_version = PredictionHeads.feature_version
         # Preserve the sampling stream used by the original experiment.
         with torch.random.fork_rng(devices=[]):
             teacher = CleanTargets(teacher, config.auxiliary).to(args.device)
-            heads = PredictionHeads(model.cfg.encoder_embed_dim, teacher, aux.get("tasks")).to(args.device)
+            heads = PredictionHeads(model.cfg.encoder_embed_dim, teacher, aux.get("supervision")).to(args.device)
             if aux.get("gan") is not None:
                 from models.auxiliary.gan import WaveGAN
                 if heads.wave is None:
@@ -98,7 +100,7 @@ def run(rank, config, args):
     if args.world_size > 1:
         if heads is not None:
             heads = torch.nn.parallel.DistributedDataParallel(
-                heads, device_ids=[rank], find_unused_parameters=heads.tasks is not None)
+                heads, device_ids=[rank], find_unused_parameters=heads.supervision is not None)
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank], find_unused_parameters=True)
 
     params = list(model.parameters())
@@ -222,8 +224,7 @@ class Trainer:
             preds = self.heads(noisy_feat, clean.shape[-1], info if info is not None else {})
             supervised = preds.pop("supervised", None)
             if supervised:
-                for task, weight in self._head_module().tasks.weights.items():
-                    loss = loss + weight * supervised[task]
+                loss = loss + self._head_module().supervision.weight * supervised["supervision"]
                 components.update(supervised)
             terms = auxiliary_losses(preds, extras, self.teacher.weights)
             components.update(terms)
