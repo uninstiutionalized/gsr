@@ -10,11 +10,11 @@
 | speaker.yaml | WeSpeaker ResNet34，片段级 1−cos | SID、ASV 对照 |
 | multi.yaml | Whisper + WeSpeaker | 首轮多教师实验 |
 | frame_speaker.yaml | WavLM L23 逐帧 1−cos + WeSpeaker | HoliTok 风格对照 |
-| acoustic.yaml | WavLM L1 逐帧 MSE | 检查浅层声学信息 |
+| acoustic.yaml | WavLM L1 逐帧 1−cos | 检查浅层声学信息 |
 | wave.yaml | 干净波形，逐采样点平均绝对误差 | RobustDistiller 风格对照 |
 | all_heads.yaml | 五项全开 | 排查连通性、损失与梯度 |
 
-- [HoliTok 第 3 节公式 4](https://arxiv.org/pdf/2605.29948#page=5) 将帧级特征和句级说话人特征分别对齐。本实现保留该思路，换成 DeWavLM 表征和本地 WeSpeaker，说话人头使用时间均值与标准差拼接。各特征头为独立的两层 MLP，隐藏层宽 256。Whisper 是额外加入的识别教师。没有接入 HoliTok 的 VAE 或语言模型训练。
+- [HoliTok 第 3 节公式 4](https://arxiv.org/pdf/2605.29948#page=5) 将帧级特征和句级说话人特征分别对齐。本实现保留该思路，换成 DeWavLM 表征和本地 WeSpeaker，说话人头使用时间均值与标准差拼接。各特征头独立使用 LayerNorm → Linear → GELU → Linear，隐藏层宽度与学生一致（1024）。帧级输入 1024 维，池化后说话人输入 2048 维。WavLM、Whisper、WeSpeaker 的输出分别为 1024、1280、256 维。以上具体维度与归一化是本项目的设计。Whisper 是额外加入的识别教师。没有接入 HoliTok 的 VAE 或语言模型训练。
 - [RobustDistiller 第 2 节](https://arxiv.org/pdf/2302.09437#page=2) 用双向 LSTM、七层转置卷积和波形 L1。本实现按 WavLM 的卷积步幅反向上采样 320 倍，去掉尾部填充，保持采样点对齐。训练头可以从 z 预测波形，导出编码器时会移除该头。
 - WavLM L1、L23、L24 共用一次 clean 前向。Whisper 使用片段实际长度的位置编码，未补满 30 秒，与标准长上下文提取有差异。默认两者均为每秒 50 帧，帧数不同时线性对齐 Whisper 特征。
 - YAML 中仅列启用的目标，权重须为正。特征项各 0.1、波形项 1.0 是实验初值。训练日志保存加权总损失及各项原始损失。best_model.tar 统一按验证集 L24 MSE 选择。
@@ -45,4 +45,4 @@ bash run_d14.sh dewavlm smoke 4 configs/aux/multi.yaml
 bash run_d14.sh dewavlm train 4 configs/aux/multi.yaml
 ```
 
-也可以用训练模块的 -A 参数指定 YAML。运行目录附加配置名和时间，合并配置保存在 config.yaml。续训时使用相同的辅助配置，并在基础配置里设置 trainer.resume 和原来的 resume_datetime。检查点的 model 保存学生，heads 保存预测头，辅助教师权重从本地重新加载。导出方式见[主说明](../README.md)，将 run 指向对应实验目录即可。
+也可以用训练模块的 -A 参数指定 YAML。运行目录附加配置名和时间，合并配置保存在 config.yaml。续训时使用相同的辅助配置，并在基础配置里设置 trainer.resume 和原来的 resume_datetime。含特征头的运行会记录 `feature_version: ln_mlp_cosine_v2`。旧版 256 维特征头的训练断点应在 `3f5edfd` 版本续训，旧学生仍可用原脚本导出。纯波形和基线配置保持不变。检查点的 model 保存学生，heads 保存预测头，辅助教师权重从本地重新加载。导出方式见[主说明](../README.md)，将 run 指向对应实验目录即可。

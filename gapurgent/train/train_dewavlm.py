@@ -77,6 +77,13 @@ def run(rank, config, args):
     if config.get("auxiliary") is not None:
         if config.samplerate != 16000 or model.output_layer != 24:
             raise ValueError("Auxiliary tasks require 16 kHz and L24 student features")
+        # Persist the head layout in run metadata and checkpoints. Refuse
+        # old 256-wide runs before writing any files in their directories.
+        aux = config.auxiliary
+        if set(aux.weights) - {"waveform"}:
+            if aux.get("feature_version", PredictionHeads.feature_version) != PredictionHeads.feature_version:
+                raise ValueError("Unsupported feature head version")
+            aux.feature_version = PredictionHeads.feature_version
         # Preserve the sampling stream used by the original experiment.
         with torch.random.fork_rng(devices=[]):
             teacher = CleanTargets(teacher, config.auxiliary).to(args.device)
@@ -157,7 +164,7 @@ class Trainer:
         if self.resume:
             saved = Path(self.exp_path) / "config.yaml"
             if saved.exists() and OmegaConf.load(saved).get("auxiliary") != self.aux:
-                raise ValueError("Resume requires the same auxiliary configuration")
+                raise ValueError("Resume requires matching auxiliary settings and head version. For older 256-wide heads use 3f5edfd.")
 
         # save the config
         if self.rank == 0:
@@ -271,7 +278,7 @@ class Trainer:
         checkpoint = torch.load(latest_checkpoints, map_location=map_location)
 
         if checkpoint.get("auxiliary") != self.aux:
-            raise ValueError("Resume requires the same auxiliary configuration")
+            raise ValueError("Resume requires matching auxiliary settings and head version. For older 256-wide heads use 3f5edfd.")
         if self.heads is not None:
             self._head_module().load_state_dict(checkpoint["heads"])
         self.best_score = checkpoint.get('best_score', float('inf'))

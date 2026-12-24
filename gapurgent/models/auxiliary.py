@@ -122,13 +122,21 @@ class WaveDecoder(nn.Module):
 
 
 class PredictionHeads(nn.Module):
+    feature_version = "ln_mlp_cosine_v2"
+
     def __init__(self, dim, targets):
         super().__init__()
         self.proj = nn.ModuleDict()
         for name, size in targets.dims.items():
             width = dim * 2 if name == "speaker" else dim
-            self.proj[name] = nn.Sequential(nn.Linear(width, 256), nn.GELU(),
-                                            nn.Linear(256, size))
+            # One independent projector per teacher. Match the student width
+            # (1024 for WavLM-Large) even for pooled mean + std inputs.
+            self.proj[name] = nn.Sequential(
+                nn.LayerNorm(width),
+                nn.Linear(width, dim),
+                nn.GELU(),
+                nn.Linear(dim, size),
+            )
         self.wave = WaveDecoder(dim) if "waveform" in targets.weights else None
 
     def forward(self, z, length):
@@ -154,8 +162,6 @@ def auxiliary_losses(predictions, targets):
             raise ValueError(f"{name}: {pred.shape} vs {target.shape}")
         if name == "waveform":
             losses[name] = F.l1_loss(pred, target)
-        elif name == "layer1":
-            losses[name] = F.mse_loss(pred, target)
         else:
             losses[name] = (1 - F.cosine_similarity(pred, target, dim=-1)).mean()
     return losses

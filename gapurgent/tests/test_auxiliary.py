@@ -72,33 +72,63 @@ class TestHeads(unittest.TestCase):
             grad, = torch.autograd.grad(loss, self.z, retain_graph=True)
             self.assertTrue(torch.isfinite(grad).all() and grad.norm() > 0)
 
+    def test_feature_projectors(self):
+        dims = {"layer1": 1024, "layer23": 1024, "whisper": 1280, "speaker": 256}
+        heads = PredictionHeads(1024, SimpleNamespace(dims=dims, weights=dims))
+        z = torch.randn(2, 3, 1024)
+        pred = heads(z, 960)
+        params = set()
+        for name, size in dims.items():
+            proj = heads.proj[name]
+            x = z if name != "speaker" else torch.cat(
+                (z.mean(1), z.std(1, unbiased=False)), dim=-1)
+            self.assertEqual([type(m) for m in proj],
+                             [nn.LayerNorm, nn.Linear, nn.GELU, nn.Linear])
+            self.assertEqual(proj[0].normalized_shape, (x.size(-1),))
+            self.assertEqual(proj[1].weight.shape, (1024, x.size(-1)))
+            self.assertEqual(proj[3].weight.shape, (size, 1024))
+            torch.testing.assert_close(pred[name], proj(x))
+            self.assertTrue(params.isdisjoint(proj.parameters()))
+            params.update(proj.parameters())
+
+    def test_cosine_for_all_feature_targets(self):
+        # Positive rescaling preserves cosine, but changes MSE and waveform L1.
+        x = torch.tensor([[[3., 4.], [1., 0.]]])
+        pred = {name: x for name in ("layer1", "layer23", "whisper")}
+        pred["speaker"] = x[:, 0]
+        pred["waveform"] = x[:, 0]
+        losses = auxiliary_losses(pred, {k: 2 * v for k, v in pred.items()})
+        for name in pred:
+            expected = 3.5 if name == "waveform" else 0.
+            self.assertAlmostEqual(losses[name].item(), expected, places=6)
+
     def test_checkpoint_roundtrip(self):
         import tempfile
         from pathlib import Path
 
         t = self.t
         t.model = nn.Linear(8, 16)
-        t.heads = nn.Linear(16, 4)
-        t.aux = {"weights": {"layer1": 0.1}}
+        t.heads = PredictionHeads(16, SimpleNamespace(dims={"layer1": 16}, weights={"layer1": .1}))
+        t.aux = {"weights": {"layer1": 0.1}, "feature_version": t.heads.feature_version}
         t.world_size, t.rank, t.device = 1, 0, "cpu"
         t.best_score = float("inf")
         t.optimizer = torch.optim.AdamW([*t.model.parameters(), *t.heads.parameters()])
         t.scheduler = torch.optim.lr_scheduler.StepLR(t.optimizer, step_size=2)
-        t.heads(t.model(torch.randn(3, 8))).sum().backward()
+        t.heads(t.model(torch.randn(3, 1, 8)), 320)["layer1"].sum().backward()
         t.optimizer.step()
         t.scheduler.step()
-        expected = t.heads.weight.detach().clone()
+        expected = t.heads.proj["layer1"][1].weight.detach().clone()
         with tempfile.TemporaryDirectory() as tmp:
             t.checkpoint_path = tmp
             t._save_checkpoint(1, 0.3)
             raw = torch.load(Path(tmp) / "best_model.tar", weights_only=True)
             nn.Linear(8, 16).load_state_dict(raw["model"], strict=True)
             with torch.no_grad():
-                t.heads.weight.zero_()
+                t.heads.proj["layer1"][1].weight.zero_()
             t._resume_checkpoint()
-            torch.testing.assert_close(t.heads.weight, expected)
+            torch.testing.assert_close(t.heads.proj["layer1"][1].weight, expected)
             self.assertEqual(t.start_epoch, 2)
-            t.aux = None
+            t.aux = {"weights": {"layer1": 0.1}}
             with self.assertRaises(ValueError):
                 t._resume_checkpoint()
 
