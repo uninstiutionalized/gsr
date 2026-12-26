@@ -35,18 +35,24 @@ class WaveGAN:
 
     def update(self, real, fake, generator_lr, clip):
         """One discriminator step on detached waveforms, before computing G losses."""
+        loss = self.accumulate(real, fake, 1)
+        self.step(generator_lr, clip)
+        return loss
+
+    def accumulate(self, real, fake, steps):
         if not self.disc.training or not torch.is_grad_enabled():
             raise RuntimeError("Discriminator updates are only allowed during training")
-        for group in self.optimizer.param_groups:
-            group["lr"] = generator_lr * self.lr_ratio
-        self.optimizer.zero_grad(set_to_none=True)
         r, f, _, _ = self.disc(real.detach(), fake.detach())
         loss = discriminator_loss(r, f)
-        loss.backward()
+        (loss / steps).backward()
+        return loss.detach()
+
+    def step(self, generator_lr, clip):
+        for group in self.optimizer.param_groups:
+            group["lr"] = generator_lr * self.lr_ratio
         torch.nn.utils.clip_grad_norm_(self.disc.parameters(), clip, error_if_nonfinite=True)
         self.optimizer.step()
         self.optimizer.zero_grad(set_to_none=True)
-        return loss.detach()
 
     def generator_terms(self, real, fake):
         """Freeze D parameters, preserving gradients through D(fake) to G."""

@@ -153,7 +153,7 @@ check_aux.py 在真实验证片段上测新初始化的预测头。ratio 表示�
 # GPU 4 空闲时，先做短测
 bash run_d14.sh dewavlm smoke 4 configs/aux/holitok.yaml
 # 正式训练示例，train-urgent 可切换到原管线
-bash run_d14.sh dewavlm train 4 configs/aux/holitok.yaml
+bash run_d14.sh dewavlm train 0,1 configs/aux/holitok.yaml
 ```
 
 也可以用训练模块的 -A 参数指定 YAML。运行目录附加配置名和时间，合并配置保存在 config.yaml。续训时使用相同的辅助配置，并在基础配置里设置 trainer.resume 和原来的 resume_datetime。含特征头的运行会记录 `feature_version: xvector_qwen_v3`。旧版 256 维特征头的训练断点应在 `3f5edfd` 版本续训，旧学生仍可用原脚本导出。纯波形和基线配置保持不变。检查点的 model 保存学生，heads 保存预测头，辅助教师权重从本地重新加载。导出方式见[主说明](../README.md)，将 run 指向对应实验目录即可。

@@ -15,9 +15,13 @@ case "$mode" in
     *.yaml) cfg="$mode" ;;
     *) exit 2 ;;
 esac
+devices=${3:-0}
+if [[ "$stage" == dewavlm && ( "$mode" == train || "$mode" == train-urgent ) ]]; then
+    devices=${3:-0,1}
+fi
 extra=()
 if [[ -n "${4:-}" ]]; then
     [[ "$stage" == dewavlm ]] || { echo "Aux heads require dewavlm" >&2; exit 2; }
     extra=(-A "$4")
 fi
-exec python -u -m "train.train_$stage" -C "$cfg" -D "${3:-0}" "${extra[@]}"
+exec python -u -m "train.train_$stage" -C "$cfg" -D "$devices" "${extra[@]}"

@@ -23,11 +23,15 @@ for stage in ("dewavlm", "predictor", "postnet"):
             if smoke:
                 ds["sources"] = ["ears","libritts","dns_read_speech"]
             cfg[mode+"_dataset"] = ds
-            cfg[mode+"_dataloader"] = dict(batch_size=1,num_workers=0 if smoke else 4,
+            batch = 20 if stage == "dewavlm" and mode == "train" and not smoke else 1
+            cfg[mode+"_dataloader"] = dict(batch_size=batch,num_workers=0 if smoke else 4,
                                           pin_memory=True,drop_last=True)
         cfg["trainer"].update(resume=False,exp_path="../runs/"+tag)
         if smoke:
             cfg["trainer"]["epochs"] = 1
+            cfg["trainer"].pop("global_batch_size", None)
+        elif stage == "dewavlm":
+            cfg["trainer"]["global_batch_size"] = 80
         Path(f"configs/d14_{tag}.yaml").write_text(yaml.safe_dump(cfg,sort_keys=False))
         if not smoke:
             import copy

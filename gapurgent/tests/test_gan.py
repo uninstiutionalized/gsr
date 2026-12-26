@@ -14,6 +14,22 @@ class TestGAN(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(42)
 
+    def test_discriminator_accumulation(self):
+        gan = WaveGAN({"adversarial": .01, "feature_matching": .02}, "cpu")
+        real = torch.randn(1, 2048)
+        fake = torch.randn(1, 2048, requires_grad=True)
+        param = next(gan.module.parameters())
+        before = param.detach().clone()
+        for _ in range(2):
+            gan.accumulate(real, fake, 2)
+            terms, _ = gan.generator_terms(real, fake)
+            (sum(terms.values()) / 2).backward()
+            torch.testing.assert_close(param, before)
+        gan.step(1e-4, 3.)
+        self.assertEqual(gan.optimizer.state[param]["step"].item(), 1)
+        self.assertIsNone(param.grad)
+        self.assertFalse(torch.equal(before, param))
+
     def test_cqt(self):
         bank = ConstantQ(12, 128)
         wave = torch.randn(2, 2048, requires_grad=True)

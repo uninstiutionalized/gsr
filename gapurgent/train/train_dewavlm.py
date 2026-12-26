@@ -38,6 +38,20 @@ torch.cuda.manual_seed_all(seed)
 # torch.backends.cudnn.deterministic =True
 
 
+def accumulation_steps(loader, world_size, global_batch_size):
+    """Count full per-rank batches in one synchronized optimizer update."""
+    if global_batch_size is None:
+        return 1
+    batch = loader.batch_size * world_size
+    steps, remainder = divmod(global_batch_size, batch)
+    if remainder or steps < 1:
+        raise ValueError(f"global_batch_size={global_batch_size} must be a positive multiple "
+                         f"of batch_size * world_size ({batch})")
+    if not loader.drop_last or not len(loader) or len(loader) % steps:
+        raise ValueError("Use drop_last=true and a whole number of global batches per epoch")
+    return steps
+
+
 def run(rank, config, args):
     if args.world_size > 1:
         os.environ['MASTER_ADDR'] = 'localhost'
@@ -149,6 +163,11 @@ class Trainer:
         # training config
         config['DDP']['world_size'] = args.world_size
         self.trainer_config = config['trainer']
+        self.accum_steps = accumulation_steps(train_dataloader, self.world_size,
+                                              self.trainer_config.get("global_batch_size"))
+        if self.rank == 0:
+            print(f"DeWavLM batch: {train_dataloader.batch_size} per rank x {self.world_size} ranks "
+                  f"x {self.accum_steps} batches, {len(train_dataloader) // self.accum_steps} updates/epoch")
         self.epochs = self.trainer_config['epochs']
         self.save_checkpoint_interval = self.trainer_config['save_checkpoint_interval']
         self.clip_grad_norm_value = self.trainer_config['clip_grad_norm_value']
@@ -232,8 +251,12 @@ class Trainer:
             if self.gan is not None:
                 real, fake = extras["waveform"], preds["waveform"]
                 if update_discriminator:
-                    d_loss = self.gan.update(real, fake, self.optimizer.param_groups[0]["lr"],
-                                             self.clip_grad_norm_value)
+                    if self.accum_steps == 1:
+                        d_loss = self.gan.update(real, fake, self.optimizer.param_groups[0]["lr"],
+                                                 self.clip_grad_norm_value)
+                    else:
+                        # All generator microbatches must see the same discriminator.
+                        d_loss = self.gan.accumulate(real, fake, self.accum_steps)
                 adversarial, d_metric = self.gan.generator_terms(real, fake)
                 components.update(adversarial)
                 # D is optimized separately and must never enter G's total loss.
@@ -343,23 +366,26 @@ class Trainer:
         sums = {}
         self.train_dataloader.dataset.sample_data_per_epoch()
         self.train_bar = tqdm(self.train_dataloader, ncols=120)
+        self.optimizer.zero_grad(set_to_none=True)
 
         for step, (noisy, clean, info) in enumerate(self.train_bar, 1):
             noisy = noisy.to(self.device)     # (B, L)
             clean = clean.to(self.device)
 
-            self.optimizer.zero_grad(set_to_none=True)
             noisy_feat = self.model(noisy, mask=True)  # For PLC, set mask=True
 
             loss, components = self._objective(noisy_feat, clean, update_discriminator=True, info=info)
             total_loss = self._accumulate(sums, loss, components)
 
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.optimizer.param_groups[0]["params"], self.clip_grad_norm_value,
-                                           error_if_nonfinite=True)
-            self.optimizer.step()
-
-            self.scheduler.step()
+            (loss / self.accum_steps).backward()
+            if step % self.accum_steps == 0:
+                torch.nn.utils.clip_grad_norm_(self.optimizer.param_groups[0]["params"], self.clip_grad_norm_value,
+                                               error_if_nonfinite=True)
+                if self.gan is not None and self.accum_steps > 1:
+                    self.gan.step(self.optimizer.param_groups[0]["lr"], self.clip_grad_norm_value)
+                self.optimizer.step()
+                self.optimizer.zero_grad(set_to_none=True)
+                self.scheduler.step()
 
             self.train_bar.desc = '   train[{}/{}][{}]'.format(
                 epoch, self.epochs + self.start_epoch-1, datetime.now().strftime("%Y-%m-%d-%H:%M"))

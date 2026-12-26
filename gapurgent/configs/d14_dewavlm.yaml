@@ -28,7 +28,7 @@ train_dataset:
   wav_len: 4
   num_per_epoch: 40000
 train_dataloader:
-  batch_size: 1
+  batch_size: 20
   num_workers: 4
   pin_memory: true
   drop_last: true
@@ -52,3 +52,4 @@ trainer:
   exp_path: ../runs/dewavlm
   resume: false
   resume_datetime: 2026-03-12-14h49m
+  global_batch_size: 80
