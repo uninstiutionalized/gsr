@@ -1,0 +1,100 @@
+"""Extract encodings once per split and checkpoint, in bounded CPU shards."""
+import hashlib
+import json
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+from models.wavlm.feature_extractor_plc import WavLM_feat
+from .pairs import Pairs, HOP, WINDOW, read_pairs
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        for block in iter(lambda: fp.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def write_json(path, obj):
+    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+                    encoding="utf-8")
+
+
+@torch.no_grad()
+def extract(args):
+    pairs = read_pairs(args.pairs, args.root, args.limit)
+    loader = DataLoader(Pairs(pairs, args.task, args.skip_invalid), batch_size=None, num_workers=args.workers)
+    model = WavLM_feat(args.encoder, output_layer=args.layer, frozen=True).eval().to(args.device)
+    if not 1 <= args.layer <= model.cfg.encoder_layers:
+        raise ValueError("Layer outside the encoder")
+    signature = dict(version=1, encoder_sha256=digest(args.encoder), layer=args.layer,
+                     plc=args.plc, dim=model.cfg.encoder_embed_dim)
+    out = args.out
+    out.mkdir(parents=True, exist_ok=False)
+    files, segments, buffers = [], [], {}
+    frames = 0
+    clean_paths = set()
+    skipped = 0
+
+    def flush():
+        part = f"part-{len(files):06d}.pt"
+        tensors = {k: torch.cat(v) for k, v in buffers.items()}
+        torch.save(dict(segments=segments, **tensors), out / part)
+        files.append(part)
+
+    for i, (uid, group, noisy, targets) in enumerate(tqdm(loader, desc="Extract")):
+        if noisy is None:
+            with (out / "skipped.jsonl").open("a", encoding="utf-8") as fp:
+                print(json.dumps(dict(id=uid, reason=group)), file=fp)
+            skipped += 1
+            continue
+        clean_paths.add(str(pairs[i][2]))
+        # Never feed the reference to the encoder. Process one complete utterance
+        # at a time to avoid both attention and layer norm over batch padding.
+        z = model(noisy[None].to(args.device), mask=args.plc)[0].cpu().half()
+        length = 1 + (len(noisy) - WINDOW) // HOP
+        for key, value in dict(z=z, **targets).items():
+            if len(value) != length or not torch.isfinite(value).all():
+                raise ValueError(f"{uid}: unexpected length or non-finite {key}")
+            buffers.setdefault(key, []).append(value)
+        segments.append((uid, group, length))
+        frames += length
+        if frames >= 32000:
+            flush()
+            segments, buffers, frames = [], {}, 0
+    if frames:
+        flush()
+    if not files:
+        raise ValueError("No valid pairs")
+    print(f"Used {len(pairs)-skipped} pairs, skipped {skipped}")
+    # Write the index last so an interrupted cache is never used as a full split.
+    write_json(out / "index.json", dict(signature=signature, files=files, task=args.task,
+               encoder=str(args.encoder.resolve()), source=str(args.pairs.resolve()),
+               clean_paths=sorted(clean_paths), count=len(pairs)-skipped, skipped=skipped))
+
+
+class Cache:
+    def __init__(self, directory):
+        self.root = Path(directory)
+        self.index = json.loads((self.root / "index.json").read_text(encoding="utf-8"))
+        self.signature = self.index["signature"]
+        self.paths = set(self.index["clean_paths"])
+
+    def check(self, signature, task, excluded):
+        if self.signature != signature:
+            raise ValueError("Cache mismatch: check encoder, layer, PLC option and format")
+        if self.index["task"] not in ("both", task):
+            raise ValueError(f"Cache does not contain {task} targets")
+        if self.paths.intersection(excluded):
+            raise ValueError("Clean audio path shared between splits")
+
+    def parts(self, rng=None):
+        files = self.index["files"].copy()
+        if rng is not None:
+            rng.shuffle(files)
+        for name in files:
+            yield torch.load(self.root / name, map_location="cpu", weights_only=True)

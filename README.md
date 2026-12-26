@@ -5,6 +5,7 @@ DeWavLM-Omni 表征蒸馏、GAP-URGENet 语音增强和 SUPERB 下游评测。�
 - [训练与数据准备](gapurgent/D14.md)
 - [主实验权重清单与离线检查](gapurgent/WEIGHTS.md)
 - [DeWavLM 多教师预测头与 HoliTok 风格对抗重建](gapurgent/AUXILIARY.md) · [主配置](gapurgent/configs/aux/holitok.yaml)
+- [URGENT 2026 退化语音探针 · Clean F0、清浊音与 Mel](gapurgent/probes/README.md)
 - [SUPERB 数据划分与运行说明](gapurgent/superb/README.md)
 - [上游项目与版本](reference/README.md)
 
