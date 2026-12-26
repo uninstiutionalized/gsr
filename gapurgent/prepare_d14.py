@@ -2,6 +2,7 @@
 from pathlib import Path
 import csv, json, random, os
 import pyarrow.parquet as pq
+from loaders.holdout import is_reserved, reserved
 
 raw = Path(os.environ.get("RAW", "/aistor/hpc_stor03/sjtu_home/guanyu.chen/datasets/gap_urgenet_raw")).expanduser()
 shared = Path(os.environ.get("SHARED", "/hpc_stor03/sjtu_home/yiwei.guo/remote/code/dream-gsr/configs/manifests"))
@@ -82,11 +83,30 @@ add("fsd",sorted(set(files(shared/"fsd50k_train.json")) & set(files(shared/"fsd5
 add("rir",files(shared/"dns_rir.json"),"rir")
 
 def save():
+    # Split first so that reserving assets never shifts validation membership.
+    held = []
+    for name, (kind, paths) in groups.items():
+        if kind == "speech":
+            continue
+        n = min(80, len(paths) // 10)
+        for i, path in enumerate(paths):
+            if is_reserved(kind, name, path):
+                if i < n:
+                    raise ValueError(f"Test asset in validation: {path}")
+                held.append((kind, name, path))
+    if len(held) != len(reserved()) or len(set(held)) != len(held):
+        raise ValueError(f"Expected {len(reserved())} distinct test assets, found {len(held)}")
+    with (out / "test_assets.tsv.tmp").open("w") as f:
+        for row in sorted(held):
+            print(*row, sep="\t", file=f)
+    Path(f.name).replace(out / "test_assets.tsv")
     for split in ("train","validation"):
         with (out/(split+".tsv.tmp")).open("w") as f:
             for name,(kind,paths) in groups.items():
                 n = min(80,len(paths)//10)
                 for path in (paths[:n] if split=="validation" else paths[n:]):
+                    if kind != "speech" and is_reserved(kind, name, path):
+                        continue
                     print(kind,name,path,sep="\t",file=f)
         fpath = Path(f.name)
         fpath.replace(out/(split+".tsv"))

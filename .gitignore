@@ -24,3 +24,5 @@ __pycache__/
 *.scp
 .env*
 .cache/
+
+!/gapurgent/splits/test_assets_v1.tsv

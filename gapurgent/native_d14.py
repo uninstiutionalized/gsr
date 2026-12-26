@@ -3,6 +3,7 @@ from pathlib import Path
 from collections import Counter
 import soundfile as sf
 import yaml
+from loaders.holdout import is_reserved
 
 for split in ["train","validation"]:
     root = Path("../data")/split/"dns5_fullband"
@@ -14,11 +15,15 @@ for split in ["train","validation"]:
             k,name,path = line.strip().split("\t",2)
             if name not in ("ears","dns","rir") or counts[k]>=32:
                 continue
+            if k != "speech" and is_reserved(k, name, path):
+                continue
             sr = sf.info(path).samplerate
             if sr<48000 and k=="speech":
                 continue
             uid = f"{k}_{counts[k]}"
             link = root/(uid+Path(path).suffix)
+            if link.is_symlink() and str(link.readlink()) != path:
+                link.unlink()
             if not link.is_symlink():
                 link.symlink_to(path)
             lines[k].append(f"{uid} {sr} {link}\n")

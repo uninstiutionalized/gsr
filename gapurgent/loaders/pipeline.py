@@ -9,6 +9,7 @@ import random
 import tarfile
 import soundfile as sf
 import torch
+from loaders.holdout import is_reserved
 from loaders.dataloader import URGENT3Dataset
 from online_degrade_pairs.audio_file_dataset import AudioFileDataset, load_audio
 from online_degrade_pairs.audio_degrader_v2 import AudioDegraderV2
@@ -75,7 +76,7 @@ def catalog(manifest, sources):
             if kind == "speech":
                 if not sources or name in sources:
                     files.append(path)
-            else:
+            elif not is_reserved(kind, name, path):  # Also protect older full manifests.
                 pools[kind,name].append(path)
     if not files:
         raise ValueError(f"No speech in {manifest}")
