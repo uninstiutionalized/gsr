@@ -28,27 +28,28 @@ def write_json(path, obj):
 
 @torch.no_grad()
 def extract(args):
-    pairs = read_pairs(args.pairs, args.root, None if args.protocol_train else args.limit)
     if args.protocol_train:
+        import os
+        from splits.clean500 import LIST, match
         from .protocol import TASKS, SEED, SNR
         args.gap_split, args.seed, args.snr = "train", SEED, SNR
-        random.Random(SEED).shuffle(pairs)
-        args.hours = TASKS["acoustic"]["hours"]
-        if args.limit:
-            pairs = pairs[:args.limit]
-            args.hours = None
-    if args.hours:
+        root = os.environ.get("PROBE_CLEAN_ROOT")
+        paths = match(Path(root) if root else None)
+        if len(paths) != TASKS["acoustic"]["train"]:
+            raise ValueError("Unexpected clean500 selection size")
+        args.pairs = LIST
+        pairs = [(p.name, p, p, "default") for p in paths[:args.limit]]
+    else:
+        pairs = read_pairs(args.pairs, args.root, args.limit)
+    if args.hours and not args.protocol_train:
         lengths = read_scp(args.pairs / "speech_length.scp")
         rates = read_scp(args.pairs / "utt2fs")
-        if not args.protocol_train:
-            random.Random(34).shuffle(pairs)
+        random.Random(34).shuffle(pairs)
         seconds = 0
         for count, (uid, *_) in enumerate(pairs, 1):
             seconds += int(lengths[uid]) / int(rates[uid])
             if seconds >= args.hours * 3600:
                 break
-        if args.protocol_train and count != TASKS["acoustic"]["train"]:
-            raise ValueError("Unexpected URGENT sample count")
         pairs = pairs[:count]
     gap = None
     if args.gap_split:

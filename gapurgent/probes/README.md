@@ -13,7 +13,7 @@ bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quic
 
 | 探针 | 训练集 | 条数 | 约小时 | 更新步数 | 测试 |
 |---|---|---:|---:|---:|---|
-| F0 + Mel | URGENT train_simulation 的 spk1.scp | 307,623 | 500.00 | 各 500,000 | URGENT non_blind 1,023 对 |
+| F0 + Mel | GSR clean500 | 348,768 | 500.00 | 各 500,000 | URGENT non_blind 1,023 对 |
 | PR | LibriSpeech train-clean-100 | 28,539 | 100.59 | 500,000 | test-clean 2,620 条 |
 | SID | VoxCeleb1 split 1 全量 | 138,361 | 318.41 | 500,000 | split 3 共 8,251 条 |
 | ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 50,000 | Session 1 共 1,085 条 |
@@ -23,6 +23,19 @@ bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quic
 训练时从原音频提取特征，在提取时在线调用 GAP URGENT 管线。种子 34，按 split、录音 ID 和 view=0 派生随机种子，SNR 在 −5 到 15 dB 内随机采样。每条只取一个退化版本，不预生成训练音频。后续更新复用特征，重跑同一配置时复现相同退化。五项统一读取 configs/d14_urgent_utterance.yaml。整句按 2 秒跨度分桶，桶内打乱，按未填充的音频总时长累加到最多 90 秒。下一条放不下就另开一批，单条超过 90 秒时独立成批，尾批保留。正式脚本忽略旧的 BATCH_SECONDS 和 BATCH_CONFIG 环境变量。
 
 理解测试集每条录音从留出的混合来源随机生成一份，固定后跨模型复用，合计 11,956 条。F0 和 Mel 直接复用官方配对。五项均不另划验证集。
+
+## 在其他服务器匹配 500 小时 clean 语音
+
+[clean500.txt](../splits/clean500.txt) 每行一个原始文件名，含扩展名，无表头。使用 ModelScope 的 speech 下 dns_read_speech、libritts、vctk、nnces、seniortalk 五个目录，解包时保留目录层次。按文件名匹配，不依赖 D14 路径或 URGENT 的 fileid 编号。不要先扁平化覆盖重名文件。
+
+在 gapurgent 目录执行以下命令。匹配工具只依赖 Python 标准库，按原顺序输出绝对路径，缺失、重名或扩展名不符时停止。输出文件须为新文件。
+
+```bash
+export PROBE_CLEAN_ROOT=/path/to/extracted/speech
+python splits/clean500.py --root "$PROBE_CLEAN_ROOT" --output clean500.paths
+```
+
+五项入口读取该环境变量。未设置时用 D14 的 ../data/train.tsv。训练仍需原有噪声、RIR、测试集与权重。原 500 小时缓存不能混用。生成清单时在全量训练素材中按忽略大小写的文件主名排重，过滤短于 0.5 秒的录音，按种子 34 打乱，累加源清单时长至 500 小时。独立 full 模式仍使用 URGENT 的原训练配对。
 
 # 冻结 WavLM / DeWavLM 的 F0 与 Mel 线性探针
 
