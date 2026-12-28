@@ -9,7 +9,7 @@ import soundfile as sf
 import torch
 
 from models.wavlm.WavLM import WavLM, WavLMConfig
-from probes.acoustic import add_metrics, loss, main, summarize
+from probes.acoustic import evaluate, add_metrics, loss, main, summarize
 from probes.cache import Cache
 from probes.pairs import Pairs, log_mel, pitch, read_pairs
 
@@ -78,19 +78,19 @@ class TestAcousticProbes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 data.check(dict(data.signature, layer=1), "mel", set())
             from unittest.mock import patch
-            spec = dict(train=1, test=1, steps=5, eval_step=2)
-            with patch.dict("probes.protocol.TASKS", acoustic=spec):
+            spec = dict(train=1, test=1, steps=5)
+            with patch.dict("probes.protocol.TASKS", acoustic=spec), patch(
+                    "probes.acoustic.evaluate", wraps=evaluate) as check:
                 main(["train", "--device", "cpu", "--train", str(p / "train"),
                       "--monitor-test", str(p / "test"), "--fixed-budget", "--out", str(p / "timed")])
             timed = json.loads((p / "timed/run.json").read_text())
             self.assertEqual(timed["steps"], 5)
             self.assertAlmostEqual(timed["hours_seen"] * 3600, 5 * 8267 / 16000)
-            curve = (p / "timed/test_curve.jsonl").read_text().splitlines()
-            self.assertEqual([json.loads(row)["step"] for row in curve], [2, 4, 5])
+            check.assert_called_once()
+            self.assertTrue((p / "timed/results.json").exists())
             monitored = p / "monitor"
             main(["train", "--device", "cpu", "--train", str(p / "train"),
                   "--monitor-test", str(p / "test"), "--epochs", "2", "--out", str(monitored)])
-            self.assertEqual(len((monitored / "test_curve.jsonl").read_text().splitlines()), 2)
             self.assertFalse((monitored / "best.json").exists())
             self.assertTrue((monitored / "last_f0.pt").exists())
             final = json.loads((monitored / "results.json").read_text())

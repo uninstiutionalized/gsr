@@ -10,14 +10,6 @@ from probes.frozen_test import index
 
 
 class DurationTests(unittest.TestCase):
-    def test_test_set_schedule(self):
-        from probes.protocol import TASKS, evaluation_steps
-        for task in ("acoustic", "pr", "sid", "er"):
-            interval = 5000 if task == "er" else 50000
-            self.assertEqual(evaluation_steps(task, TASKS[task]["steps"]),
-                             {i * interval for i in range(1, 11)})
-            self.assertEqual(evaluation_steps(task, 2), {2})
-
     def test_probe_budget_boundaries(self):
         budget = DurationBudget.load()
         self.assertEqual((budget.max_seconds, budget.bucket_seconds), (90, 2))

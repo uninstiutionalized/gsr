@@ -11,18 +11,18 @@ bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quic
 
 冻结 L24，关闭 PLC。每个编码器单独训练线性探针，Adam 学习率 0.001。配置见 configs/probes_l24.yaml。
 
-| 探针 | 训练集 | 条数 | 约小时 | 更新步数 | 监测间隔（步） | 测试 |
-|---|---|---:|---:|---:|---:|---|
-| F0 + Mel | URGENT train_simulation 的 spk1.scp | 307,623 | 500.00 | 各 500,000 | 50,000 | URGENT non_blind 1,023 对 |
-| PR | LibriSpeech train-clean-100 | 28,539 | 100.59 | 500,000 | 50,000 | test-clean 2,620 条 |
-| SID | VoxCeleb1 split 1 全量 | 138,361 | 318.41 | 500,000 | 50,000 | split 3 共 8,251 条 |
-| ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 50,000 | 5,000 | Session 1 共 1,085 条 |
+| 探针 | 训练集 | 条数 | 约小时 | 更新步数 | 测试 |
+|---|---|---:|---:|---:|---|
+| F0 + Mel | URGENT train_simulation 的 spk1.scp | 307,623 | 500.00 | 各 500,000 | URGENT non_blind 1,023 对 |
+| PR | LibriSpeech train-clean-100 | 28,539 | 100.59 | 500,000 | test-clean 2,620 条 |
+| SID | VoxCeleb1 split 1 全量 | 138,361 | 318.41 | 500,000 | split 3 共 8,251 条 |
+| ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 50,000 | Session 1 共 1,085 条 |
 
-首轮用于观察收敛，按优化器更新次数停止，实际累计音频时长只用于记录。声学任务按种子打乱 URGENT 清单，整句累加到 500 小时，两个头同步更新。每个编码器共 1,550,000 次更新。各组直接在固定测试集上评测 10 次，最后一步只评测一次。结果写入 test_curve.jsonl，批次明细逐批写入 batches.jsonl。quick 为正式入口，短测用 smoke。
+按优化器更新次数停止。F0 和 Mel 同步更新，每个编码器共 1,550,000 次更新。训练中不跑测试，指定步数结束后用最后一步权重测试一次。ER 固定留出 Session 1。查看输出目录下 acoustic、pr、sid、er 各自的 results.json。
 
 训练时从原音频提取特征，在提取时在线调用 GAP URGENT 管线。种子 34，按 split、录音 ID 和 view=0 派生随机种子，SNR 在 −5 到 15 dB 内随机采样。每条只取一个退化版本，不预生成训练音频。后续更新复用特征，重跑同一配置时复现相同退化。五项统一读取 configs/d14_urgent_utterance.yaml。整句按 2 秒跨度分桶，桶内打乱，按未填充的音频总时长累加到最多 90 秒。下一条放不下就另开一批，单条超过 90 秒时独立成批，尾批保留。正式脚本忽略旧的 BATCH_SECONDS 和 BATCH_CONFIG 环境变量。
 
-理解测试集每条录音从留出的混合来源随机生成一份，固定后跨模型复用，合计 11,956 条。F0 和 Mel 直接复用官方配对。五项均不另划验证集，test 仅监测，报告最后一步。若据此选择编码器，结果按开发评测解释。
+理解测试集每条录音从留出的混合来源随机生成一份，固定后跨模型复用，合计 11,956 条。F0 和 Mel 直接复用官方配对。五项均不另划验证集。
 
 # 冻结 WavLM / DeWavLM 的 F0 与 Mel 线性探针
 
@@ -80,4 +80,4 @@ TSV 第一行为 `id`、`noisy`、`clean`、可选的 `condition`，使用制表
 - 输入和参考都转为单声道 16 kHz。按每条录音单独提取，避免跨样本补零。保留完整的 400 点感受野，步长 320 点。两个目标与特征共用帧中心。
 - F0 探针输出 log2(F0 / 200 Hz) 和有声 logit。参考使用 pYIN，55–600 Hz，1024 点窗，左右各补 312 点对齐。缓存保留有声置信度。损失为参考有声帧的八度 L1 加所有帧清浊 BCE。f0_mae_cents 覆盖所有参考有声帧，包括被预测为无声的帧。无参考有声帧的测试组返回 null。vuv_error_pct 是清浊判错的帧百分比。
 - Mel 探针预测 80 维自然对数 Mel 功率谱。400 点 Hann 窗、320 点帧移、Slaney 滤组、功率下限 1e-10。input_mel_mae 是直接比较退化音频与 clean 目标的基线。
-- 每个任务都是单层线性映射，默认 Adam、学习率 0.001、按整句时长组批。保留句内帧序，按帧汇总指标。run/test_curve.jsonl 记录测试曲线，run/last_f0.pt 和 run/last_mel.pt 仅保存探针。results.json 包含整体及分条件指标、权重摘要、读出层、样本数和跳过数量。smoke 结果仅用于查错。
+- 每个任务都是单层线性映射，默认 Adam、学习率 0.001、按整句时长组批。保留句内帧序，按帧汇总指标。run/last_f0.pt 和 run/last_mel.pt 仅保存探针。results.json 包含整体及分条件指标、权重摘要、读出层、样本数和跳过数量。smoke 结果仅用于查错。

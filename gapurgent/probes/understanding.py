@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from models.wavlm.feature_extractor_plc import WavLM_feat
-from .protocol import CONFIG, SNR, SEED, TASKS, evaluation_steps
+from .protocol import CONFIG, SNR, SEED, TASKS
 from .gap import GapView
 from .frozen_test import load_test
 from loaders.duration import DurationBudget
@@ -137,12 +137,10 @@ def run(model, task, args):
         raise ValueError(f"Unexpected {task} split size")
     write_json(out / "labels.json", labels)
     train, lengths = encode(model, task, groups[0], "train", out / "train.jsonl", args)
-    test, _ = encode(model, task, groups[1], "test_assets", out / "test.jsonl", args)
     head = torch.nn.Linear(model.cfg.encoder_embed_dim, len(labels)).to(device)
     opt = torch.optim.Adam(head.parameters(), lr=CONFIG['learning_rate'])
     budget = DurationBudget.load()
     steps = 2 if args.smoke else TASKS[task]["steps"]
-    checks = evaluation_steps(task, steps)
     examples = seen = 0
     with (out / "batches.jsonl").open("w") as batches:
         for step, batch in enumerate(budget.iter_batches(lengths, rng, steps), 1):
@@ -163,12 +161,10 @@ def run(model, task, args):
                 raise FloatingPointError(f"{task} loss at {step}")
             loss.backward()
             opt.step()
-            if step in checks:
-                metrics = evaluate(head, test, device, task)
-                print(task, "test", step, metrics, flush=True)
-                with (out / "test_curve.jsonl").open("a") as log:
-                    print(json.dumps(dict(step=step, **metrics)), file=log)
     torch.save(head.state_dict(), out / "last.pt")
+    test, _ = encode(model, task, groups[1], "test_assets", out / "test.jsonl", args)
+    metrics = evaluate(head, test, device, task)
+    print(task, "test", step, metrics, flush=True)
     write_json(out / "results.json", dict(task=task, layer=24, encoder=str(args.encoder),
                smoke=args.smoke, steps=step, selection="last", sizes=dict(train=len(groups[0]), test=len(groups[1])),
                seed=args.seed, snr=args.snr, train_views=len(train),
