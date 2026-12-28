@@ -39,7 +39,14 @@ def extract(args):
             if seconds >= args.hours * 3600:
                 break
         pairs = pairs[:count]
-    loader = DataLoader(Pairs(pairs, args.task, args.skip_invalid), batch_size=None, num_workers=args.workers)
+    gap = None
+    if args.gap_split:
+        from .gap import GapView
+        gap = GapView(args.gap_split, args.snr, args.seed)
+        if args.gap_split == "train":
+            pairs = pairs * 2
+    loader = DataLoader(Pairs(pairs, args.task, args.skip_invalid, gap),
+                        batch_size=None, num_workers=args.workers)
     model = WavLM_feat(args.encoder, output_layer=args.layer, frozen=True).eval().to(args.device)
     if not 1 <= args.layer <= model.cfg.encoder_layers:
         raise ValueError("Layer outside the encoder")
@@ -64,6 +71,10 @@ def extract(args):
                 print(json.dumps(dict(id=uid, reason=group)), file=fp)
             skipped += 1
             continue
+        if gap is not None:
+            with (out / "degradations.jsonl").open("a", encoding="utf-8") as log:
+                print(json.dumps(group), file=log)
+            group = "gap"
         clean_paths.add(str(pairs[i][2]))
         # Never feed the reference to the encoder. Process one complete utterance
         # at a time to avoid both attention and layer norm over batch padding.
@@ -86,7 +97,8 @@ def extract(args):
     # Write the index last so an interrupted cache is never used as a full split.
     write_json(out / "index.json", dict(signature=signature, files=files, task=args.task,
                encoder=str(args.encoder.resolve()), source=str(args.pairs.resolve()),
-               clean_paths=sorted(clean_paths), count=len(pairs)-skipped, skipped=skipped))
+               gap_split=args.gap_split, snr=args.snr if gap is not None else None, seed=args.seed if gap is not None else None,
+               unique_paths=len(clean_paths), clean_paths=sorted(clean_paths), count=len(pairs)-skipped, skipped=skipped))
 
 
 class Cache:

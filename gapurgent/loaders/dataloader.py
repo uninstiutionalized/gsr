@@ -161,10 +161,11 @@ class URGENT3Dataset(data.Dataset):
         return simulate_utils.read_audio(path, force_1ch=True, fs=self.default_fs)[0]
 
     def __getitem__(self, idx):
-        fs = self.default_fs
-        rng = np.random.default_rng(idx)
+        return self.simulate(self.speech_dic[idx], idx)
 
-        speech_meta = self.speech_dic[idx]  # {"uid": xxx, "fs": xxx, "path": xxx}
+    def simulate(self, speech_meta, seed, *, trace=False):
+        fs = self.default_fs
+        rng = np.random.default_rng(seed)
         idx = speech_meta["id"]
         uid = speech_meta["uid"]
 
@@ -269,6 +270,7 @@ class URGENT3Dataset(data.Dataset):
             )
 
         # select a segmen with a fixed duration in seconds
+        seg_len = orig_len  # full utterances still need packet-loss boundaries
         if self.wav_len != 0:  # wav_len=0 means no cut or padding, use in test
             seg_len = int(self.wav_len*fs)
             if seg_len < orig_len:
@@ -334,6 +336,8 @@ class URGENT3Dataset(data.Dataset):
 
         info_ = {'id': idx, 'uid': uid, 'fs': fs, 'length': orig_len, 'speech': speech, 'noise': noise, 'rir': rir, 'snr': snr}
 
+        if trace:
+            info_.update(seed=seed, snr=int(snr), effects=[str(a) for a in aug])
         return noisy_speech.astype(np.float32), speech_sample.astype(np.float32), info_
 
 

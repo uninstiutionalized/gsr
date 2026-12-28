@@ -7,21 +7,37 @@ bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-smoke cpu sm
 bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quick
 ```
 
-* F0 和 Mel 复用 URGENT 配对提取，训练按标注时长随机选约 20 小时，跳过无效样本前计时。两个线性头共享 2000 次更新，每轮末和最后一步验证，结果在 acoustic/results.json。
-* PR 使用 LibriSpeech 和 S3PRL 词典，约 10 小时，线性 CTC 3000 步，贪心解码，PER 为比值。SID 沿用 VoxCeleb1 划分，每人最多 10 条训练录音，各划分每条最多 4 秒，2000 步。ER 使用 IEMOCAP 四分类，Session 1 测试，Session 2 验证，其余训练，500 步。后两项均为时间均值池化加线性层。结果在各任务 results.json，单折和短预算结果不能直接与标准 SUPERB 比较。
-* 三项理解任务复用 GAP 的 mix_noise，仅做加性噪声。依次从 train、validation、test_assets 清单取背景，固定种子 34，按打乱后的录音轮换 0、5、10 dB。各任务 JSONL 记录原始路径、目标、噪声、混音种子和信噪比。需装有 editdistance。训练缓存驻留主机内存。
-* 仅测理解任务时，在 gap-env 下运行 python -m probes.understanding WEIGHT NEW_DIR --device cuda:0 --tasks pr sid er。旧版 superb/run.sh 仍是无额外加噪的独立入口。
+## 多失真和样本预算
+
+五项任务共用 loaders/dataloader.py 中的 URGENT3Dataset.simulate。背景和房间响应按 train、validation、test_assets 分开。训练每条语音生成两次退化，验证和理解测试各一次。种子由 GAP_SEED、划分、录音和视图编号派生，与编码器、worker 数无关。默认 SNR 在 −5 至 15 dB 间按整数含端点采样。D14 的 GAP 配置按 25%、40%、20%、15% 抽取 0、1、2、3 种额外失真，包括带宽限制、削波、编解码、丢包。混响另抽，未启用风噪。可改范围，例如：
+
+```bash
+SNR_MIN=-10 SNR_MAX=20 GAP_SEED=34 bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-wide 0 quick
+```
+
+首轮用 DeWavLM 一轮 4 万段 × 4 秒（44.4 小时）作量级参考。以下为当前 D14 清单估算，短测和小预算指标不与标准 SUPERB 比较。
+
+|任务|原始训练录音|独立退化|缓存遍历|线性头更新|
+|---|---:|---:|---:|---:|
+|F0 和 Mel 共享|12262|24524|1|约 3575|
+|PR|2810|5620|2|1406|
+|SID|12510|25020|1|782|
+|ER|3423|6846|2|856|
+
+* F0 和 Mel 在 URGENT 训练参考中抽约 20 小时，验证用 validation 参考。用 GAP 同步产生的目标计算标签，混响时目标含早期反射。最终测试直接读官方 non_blind 配对，不再加噪。每批 2048 帧，分片尾批保留。跳过无效录音后以 acoustic/run/run.json 为准。
+* PR 在 train-clean-100 抽约 10 小时，保留完整语句，用 S3PRL 词典和线性 CTC，贪心解码。SID 沿用 VoxCeleb1 划分，每人最多 10 条训练录音，用 GAP 取 4 秒片段。ER 为 IEMOCAP 四分类，Session 1 测试，Session 2 验证，其余训练。SID 和 ER 用时间均值池化加线性层。每批分别为 8、32、16 条。缓存第二次遍历不产生新失真。各任务 results.json 记录步数与累计样本量，JSONL 记录退化参数。
+* 单独运行理解任务前激活 gap-env，按 five_d14.sh 设置 FFmpeg 动态库路径，运行 python -m probes.understanding WEIGHT NEW_DIR --device cuda:0 --tasks pr sid er --snr -5 15。原 superb/run.sh 保留无额外加噪的独立入口。
 
 # 冻结 WavLM / DeWavLM 的 F0 与 Mel 线性探针
 
-三个划分都把退化语音送进冻结、处于 eval 模式的编码器。clean 音频只用来计算参考目标。默认读第 24 个 Transformer 层，不做混层，不使用训练时的辅助头。两个线性探针共享一次特征提取，各自按验证集指标选模。
+三个划分都把退化语音送进冻结、处于 eval 模式的编码器。干净参考用于生成退化和计算监督目标。默认读第 24 个 Transformer 层，不做混层，不使用训练时的辅助头。两个线性探针共享一次特征提取，各自按验证集指标选模。
 
 ## D14 直接运行
 
 在 `gsr/gapurgent` 运行。使用 [D14 环境](../D14.md) 和本地权重。脚本不下载数据。每次用新的输出目录，参数依次是导出的权重、输出路径、单张 GPU 编号或 cpu、smoke 或 full。缺省为 CPU 短测。
 
 ```bash
-# 各取训练、验证和非盲测试清单的前 2 条，训练 2 轮
+# 各取训练、验证和非盲测试清单的前 2 条，训练 1 轮
 bash probes/run_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/probe-smoke cpu smoke
 
 # 全量对比。将 0 替换成实际分配的卡号
@@ -32,7 +48,7 @@ bash probes/run_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/probe-omni-l24 0 f
 LAYER=12 TASK=mel bash probes/run_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/probe-omni-l12-mel 0 full
 ```
 
-自己的蒸馏模型先用 [export_dewavlm.py](../export_dewavlm.py) 导出包含 cfg、model 的 .pt。只加载可信权重。默认关闭丢包掩码以统一比较，`PLC=1` 启用已有的 GAP 丢包检测。对照组应保持 PLC、数据及层选择一致。全量默认 `WORKERS=4`、`EPOCHS=10`。pYIN 在 CPU 上计算。全量每个编码器每层约需 **290 GB** 磁盘，按约 709 小时训练音频、每秒 50 帧、1024 维 FP16 特征和 FP32 目标估算。请先短测并核对配额。只换探针可直接重用已生成的缓存。
+自己的蒸馏模型先用 [export_dewavlm.py](../export_dewavlm.py) 导出包含 cfg、model 的 .pt。只加载可信权重。默认关闭丢包掩码以统一比较，`PLC=1` 启用已有的 GAP 丢包检测。对照组应保持 PLC、数据及层选择一致。全量默认 `WORKERS=4`、`EPOCHS=10`。pYIN 在 CPU 上计算。全量每个编码器每层约需 **580 GB** 磁盘，按约 709 小时训练音频、两次退化、每秒 50 帧、1024 维 FP16 特征和 FP32 目标估算。请先短测并核对配额。只换探针可直接重用已生成的缓存。
 
 ### 配对清单
 

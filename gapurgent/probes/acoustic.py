@@ -90,9 +90,10 @@ def train(args):
     best = {}
     write_json(out / "config.json", {k: v if not isinstance(v, Path) else str(v.resolve())
                                      for k, v in vars(args).items() if k != "func"})
-    step = 0
+    step = seen_frames = seen_views = 0
     for epoch in range(1, (args.max_steps or args.epochs) + 1):
         for data in train_set.parts(rng):
+            seen_views += len(data["segments"])
             order = torch.randperm(len(data["z"]))
             for idx in order.split(args.batch_frames):
                 z = data["z"][idx].to(args.device, dtype=torch.float32)
@@ -101,6 +102,7 @@ def train(args):
                 objective.backward()
                 opt.step()
                 step += 1
+                seen_frames += len(idx)
                 if step == args.max_steps:
                     break
             if step == args.max_steps:
@@ -121,6 +123,9 @@ def train(args):
         if step == args.max_steps:
             break
     write_json(out / "run.json", dict(signature=signature, task=args.task,
+               steps=step, frames_seen=seen_frames, frame_hours=seen_frames / 50 / 3600,
+               distinct_recordings=len(train_set.paths), cached_views=train_set.index["count"],
+               views_seen=seen_views if args.max_steps is None else None,
                excluded=sorted(train_set.paths | dev.paths), best=best))
 
 
@@ -169,6 +174,9 @@ def main(argv=None):
             p.add_argument("--skip-invalid", action="store_true",
                            help="Log silent, mismatched or unreadable pairs to skipped.jsonl")
             p.add_argument("--workers", type=int, default=0)
+            p.add_argument("--gap-split", choices=("train", "validation"))
+            p.add_argument("--snr", type=int, nargs=2, default=(-5, 15))
+            p.add_argument("--seed", type=int, default=34)
             p.add_argument("--hours", type=positive, help="Seeded URGENT subset using speech_length.scp")
             p.add_argument("--limit", type=positive, help="First N pairs for a smoke run")
         elif name == "train":

@@ -94,7 +94,8 @@ def pitch(wave):
 
 
 class Pairs(Dataset):
-    def __init__(self, pairs, task, skip_invalid=False):
+    def __init__(self, pairs, task, skip_invalid=False, gap=None):
+        self.gap = gap
         self.skip_invalid = skip_invalid
         self.pairs, self.task = pairs, task
 
@@ -111,7 +112,13 @@ class Pairs(Dataset):
 
     def load(self, index):
         uid, noisy_path, clean_path, condition = self.pairs[index]
-        noisy, clean = mono(noisy_path), mono(clean_path)
+        if self.gap is None:
+            noisy, clean = mono(noisy_path), mono(clean_path)
+        else:
+            # Start from the reference only; never re-degrade the official noisy pair.
+            view = index // (len(self.pairs) // 2) if self.gap.split == "train" else 0
+            noisy, clean, condition = self.gap.render(clean_path, uid, view)
+            uid = f"{uid}@{view}"
         if abs(len(noisy) - len(clean)) > 1:
             raise ValueError(f"{uid}: unaligned lengths after resampling: {len(noisy)}, {len(clean)}")
         n = min(len(noisy), len(clean))

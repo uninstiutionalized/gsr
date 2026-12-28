@@ -14,13 +14,13 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from models.wavlm.feature_extractor_plc import WavLM_feat
-from utils.simulate_utils import mix_noise
+from .gap import GapView, SPLITS
 from .cache import write_json
-from .pairs import mono
+
 
 ROOT = Path(os.environ.get("DATASETS", "/hpc_stor03/sjtu_home/yiwei.guo/datasets"))
 DS = Path("../reference/s3prl/s3prl/downstream")
-SPLITS = ("train", "validation", "test_assets")
+
 
 
 def records(task, smoke):
@@ -88,47 +88,23 @@ def records(task, smoke):
     return labels, groups
 
 
-def noise_pools():
-    pools = []
-    seen = set()
-    for split in SPLITS:
-        with open("../data/" + split + ".tsv") as f:
-            paths = sorted(line.rstrip().split("\t", 2)[2] for line in f if line.startswith("noise\t"))
-        ids = {p.removeprefix("/aistor") for p in paths}
-        if not paths or seen.intersection(ids):
-            raise ValueError("Empty or overlapping noise splits")
-        seen.update(ids)
-        pools.append(paths)
-    return pools
-
-
 @torch.no_grad()
-def encode(model, task, rows, noises, dest, device):
-    rng = random.Random(34)
+def encode(model, task, rows, split, dest, args):
+    gap = GapView(split, args.snr, args.seed, seconds=4 if task == "sid" else 0)
     data = []
+    samples = 0
     with dest.open("w") as log:
-        for i, (p, y) in enumerate(rows):
-            x = mono(p)
-            if task == "sid" and len(x) > 64000:
-                start = rng.randrange(len(x) - 64000 + 1)
-                x = x[start:start+64000]
-            snr = (0, 5, 10)[i % 3]
-            for _ in range(10):
-                noise = rng.choice(noises)
-                seed = rng.randrange(2**32)
-                n = mono(noise)
-                mixed, scaled = mix_noise(x.numpy()[None], n.numpy()[None], snr,
-                                          np.random.default_rng(seed))
-                if np.isfinite(mixed).all() and np.any(scaled):
-                    break
-            else:
-                raise ValueError(f"No usable noise for {p}")
-            print(json.dumps([str(p), y, noise, seed, snr]), file=log)
-            z = model(torch.from_numpy(mixed).float().to(device), mask=False)[0]
-            if task != "pr":
-                z = z.mean(0)
-            data.append((z.cpu().half(), y))
-    return data
+        for view in range(2 if split == "train" else 1):
+            for p, y in rows:
+                uid = str(p.relative_to(ROOT))
+                x, _, meta = gap.render(p, uid, view)
+                print(json.dumps(dict(meta, target=y)), file=log)
+                samples += len(x)
+                z = model(x[None].to(args.device), mask=False)[0]
+                if task != "pr":
+                    z = z.mean(0)
+                data.append((z.cpu().half(), y))
+    return data, samples / 16000
 
 
 @torch.no_grad()
@@ -150,7 +126,7 @@ def evaluate(head, rows, device, task):
             "uar": float(np.mean([np.mean(v) for v in hits.values()]))}
 
 
-def run(model, task, args, pools):
+def run(model, task, args):
     torch.manual_seed(34)
     rng = random.Random(34)
     device = args.device
@@ -158,16 +134,21 @@ def run(model, task, args, pools):
     out.mkdir(parents=True)
     labels, groups = records(task, args.smoke)
     write_json(out / "labels.json", labels)
-    train, dev, test = [encode(model, task, rows, pool, out / (split + ".jsonl"), device)
-                        for rows, pool, split in zip(groups, pools, SPLITS)]
+    encoded = [encode(model, task, rows, split, out / (split + ".jsonl"), args)
+               for rows, split in zip(groups, SPLITS)]
+    train, dev, test = [part[0] for part in encoded]
     head = torch.nn.Linear(model.cfg.encoder_embed_dim, len(labels)).to(device)
     opt = torch.optim.Adam(head.parameters(), lr=1e-3)
-    steps, batch = {"pr": (3000, 8), "sid": (2000, 32), "er": (500, 16)}[task]
-    if args.smoke:
-        steps = batch = 2
+    batch = 2 if args.smoke else {"pr": 8, "sid": 32, "er": 16}[task]
+    # Traverse every view before reuse. Two passes for shorter PR and ER sets.
+    passes = 1 if args.smoke or task == "sid" else 2
+    steps = passes * ((len(train) + batch - 1) // batch)
     best = float("inf")
     for step in range(1, steps + 1):
-        z, y = zip(*rng.sample(train, batch))
+        offset = ((step - 1) % (steps // passes)) * batch
+        if offset == 0:
+            rng.shuffle(train)
+        z, y = zip(*train[offset:offset+batch])
         opt.zero_grad(set_to_none=True)
         if task == "pr":
             logits = head(pad_sequence(z).float().to(device))
@@ -189,6 +170,8 @@ def run(model, task, args, pools):
     head.load_state_dict(torch.load(out / "best.pt", map_location=device, weights_only=True))
     write_json(out / "results.json", dict(task=task, layer=24, encoder=str(args.encoder),
                smoke=args.smoke, steps=steps, selected=selected, sizes=list(map(len, groups)),
+               seed=args.seed, snr=args.snr, train_views=len(train),
+               examples_seen=passes * len(train), hours_seen=passes * encoded[0][1] / 3600,
                test=evaluate(head, test, device, task)))
 
 
@@ -199,8 +182,9 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--tasks", nargs="+", choices=["pr", "sid", "er"], default=["pr", "sid", "er"])
+    parser.add_argument("--snr", type=int, nargs=2, default=(-5, 15))
+    parser.add_argument("--seed", type=int, default=34)
     args = parser.parse_args()
     model = WavLM_feat(args.encoder, output_layer=24, frozen=True).eval().to(args.device)
-    pools = noise_pools()
     for task in args.tasks:
-        run(model, task, args, pools)
+        run(model, task, args)
