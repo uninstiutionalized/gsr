@@ -48,10 +48,6 @@ validation_dataset:
   manifest: ../data/validation.tsv
   wav_len: 1
   num_per_epoch: 1
-  sources:
-  - ears
-  - libritts
-  - dns_read_speech
 validation_dataloader:
   batch_size: 1
   num_workers: 0

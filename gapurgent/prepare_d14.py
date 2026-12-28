@@ -82,7 +82,21 @@ add("wham",files(local/"wham16/train.json"),"noise")
 add("fsd",sorted(set(files(shared/"fsd50k_train.json")) & set(files(shared/"fsd50k_no_human_voice.json"))),"noise")
 add("rir",files(shared/"dns_rir.json"),"rir")
 
+def validation_speech():
+    base = Path(os.environ.get("DATASETS", "/hpc_stor03/sjtu_home/yiwei.guo/datasets"))
+    root = Path(os.environ.get("URGENT_TRAIN", base / "urgent26_track1_universal_se/urgent26_track2_se_dataset"))
+    paths = [str(root / row.split(maxsplit=1)[1]) for row in
+             (root / "data/validation/spk1.scp").read_text().splitlines() if row.strip()]
+    if len(set(paths)) != len(paths) or len(paths) < 1000:
+        raise ValueError("Expected distinct URGENT validation references")
+    for path in paths:
+        if not Path(path).is_file():
+            raise FileNotFoundError(path)
+    return paths
+
+
 def save():
+    validation = validation_speech()
     # Split first so that reserving assets never shifts validation membership.
     held = []
     for name, (kind, paths) in groups.items():
@@ -103,11 +117,14 @@ def save():
     for split in ("train","validation"):
         with (out/(split+".tsv.tmp")).open("w") as f:
             for name,(kind,paths) in groups.items():
-                n = min(80,len(paths)//10)
+                n = 0 if kind == "speech" else min(80, len(paths)//10)
                 for path in (paths[:n] if split=="validation" else paths[n:]):
                     if kind != "speech" and is_reserved(kind, name, path):
                         continue
                     print(kind,name,path,sep="\t",file=f)
+            if split == "validation":
+                for path in validation:
+                    print("speech", "urgent_dev", path, sep="\t", file=f)
         fpath = Path(f.name)
         fpath.replace(out/(split+".tsv"))
 add("vocalset",vocalset())

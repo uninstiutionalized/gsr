@@ -13,7 +13,7 @@ for split in ["train","validation"]:
     with open(f"../data/{split}.tsv") as f:
         for line in f:
             k,name,path = line.strip().split("\t",2)
-            if name not in ("ears","dns","rir") or counts[k]>=32:
+            if name not in ("ears","urgent_dev","dns","rir") or counts[k]>=32:
                 continue
             if k != "speech" and is_reserved(k, name, path):
                 continue

@@ -20,7 +20,7 @@ for stage in ("dewavlm", "predictor", "postnet"):
                       policy=policy, manifest=f"../data/{mode}.tsv",
                       wav_len=1 if smoke else 4,
                       num_per_epoch=(2 if mode=="train" else 1) if smoke else (40000 if mode=="train" else 1000))
-            if smoke:
+            if smoke and mode == "train":
                 ds["sources"] = ["ears","libritts","dns_read_speech"]
             cfg[mode+"_dataset"] = ds
             batch = 20 if stage == "dewavlm" and mode == "train" and not smoke else 1
