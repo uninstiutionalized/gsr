@@ -18,10 +18,14 @@ root=${URGENT_TRAIN:-$base/urgent26_track1_universal_se/urgent26_track2_se_datas
 test_root=${URGENT_TEST:-$base/urgent2026_test/track1/nonblind_with_label}
 options=(--encoder "$weight" --layer "${LAYER:-24}" --device "$device" --task "${TASK:-both}")
 if [[ "${PLC:-0}" == 1 ]]; then options+=(--plc); fi
+train_opts=()
+steps=()
 case "$mode" in
     smoke) options+=(--limit 2 --workers 0); epochs=2 ;;
+    quick) options+=(--workers "${WORKERS:-4}" --skip-invalid); epochs=1
+           train_opts=(--hours 20); steps=(--max-steps 2000) ;;
     full) options+=(--workers "${WORKERS:-4}" --skip-invalid); epochs=${EPOCHS:-10} ;;
-    *) echo "Expected smoke or full" >&2; exit 2 ;;
+    *) echo "Expected smoke, quick or full" >&2; exit 2 ;;
 esac
 test -r "$weight"
 for split in "$root/data/train_simulation" "$root/data/validation" "$test_root/data/non_blind"; do
@@ -32,9 +36,9 @@ done
 [[ ! -e "$out" ]] || { echo "Output already exists: $out" >&2; exit 1; }
 mkdir -p "$out"
 probe() { python -u -m probes.acoustic "$@"; }
-probe extract "${options[@]}" --pairs "$root/data/train_simulation" --root "$root" --out "$out/train"
+probe extract "${options[@]}" "${train_opts[@]}" --pairs "$root/data/train_simulation" --root "$root" --out "$out/train"
 probe extract "${options[@]}" --pairs "$root/data/validation" --root "$root" --out "$out/dev"
-probe train --train "$out/train" --dev "$out/dev" --task "${TASK:-both}" --epochs "$epochs" \
+probe train --train "$out/train" --dev "$out/dev" --task "${TASK:-both}" --epochs "$epochs" "${steps[@]}" \
     --device "$device" --out "$out/run"
 probe extract "${options[@]}" --pairs "$test_root/data/non_blind" --root "$test_root" --out "$out/test"
 probe test --run "$out/run" --data "$out/test" --device "$device" --output "$out/results.json"

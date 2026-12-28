@@ -1,5 +1,7 @@
 """Extract encodings once per split and checkpoint, in bounded CPU shards."""
 import hashlib
+import random
+from .pairs import read_scp
 import json
 from pathlib import Path
 
@@ -27,6 +29,16 @@ def write_json(path, obj):
 @torch.no_grad()
 def extract(args):
     pairs = read_pairs(args.pairs, args.root, args.limit)
+    if args.hours:
+        lengths = read_scp(args.pairs / "speech_length.scp")
+        rates = read_scp(args.pairs / "utt2fs")
+        random.Random(34).shuffle(pairs)
+        seconds = 0
+        for count, (uid, *_) in enumerate(pairs, 1):
+            seconds += int(lengths[uid]) / int(rates[uid])
+            if seconds >= args.hours * 3600:
+                break
+        pairs = pairs[:count]
     loader = DataLoader(Pairs(pairs, args.task, args.skip_invalid), batch_size=None, num_workers=args.workers)
     model = WavLM_feat(args.encoder, output_layer=args.layer, frozen=True).eval().to(args.device)
     if not 1 <= args.layer <= model.cfg.encoder_layers:

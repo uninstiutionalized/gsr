@@ -1,3 +1,17 @@
+# D14 五项 L24 快速评测
+
+在 gapurgent 下指定导出的权重、新输出目录和设备。smoke 仅检查链路，quick 是小预算评测。两种模式都冻结第 24 层输出，关闭 PLC。
+
+```bash
+bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-smoke cpu smoke
+bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quick
+```
+
+* F0 和 Mel 复用 URGENT 配对提取，训练按标注时长随机选约 20 小时，跳过无效样本前计时。两个线性头共享 2000 次更新，每轮末和最后一步验证，结果在 acoustic/results.json。
+* PR 使用 LibriSpeech 和 S3PRL 词典，约 10 小时，线性 CTC 3000 步，贪心解码，PER 为比值。SID 沿用 VoxCeleb1 划分，每人最多 10 条训练录音，各划分每条最多 4 秒，2000 步。ER 使用 IEMOCAP 四分类，Session 1 测试，Session 2 验证，其余训练，500 步。后两项均为时间均值池化加线性层。结果在各任务 results.json，单折和短预算结果不能直接与标准 SUPERB 比较。
+* 三项理解任务复用 GAP 的 mix_noise，仅做加性噪声。依次从 train、validation、test_assets 清单取背景，固定种子 34，按打乱后的录音轮换 0、5、10 dB。各任务 JSONL 记录原始路径、目标、噪声、混音种子和信噪比。需装有 editdistance。训练缓存驻留主机内存。
+* 仅测理解任务时，在 gap-env 下运行 python -m probes.understanding WEIGHT NEW_DIR --device cuda:0 --tasks pr sid er。旧版 superb/run.sh 仍是无额外加噪的独立入口。
+
 # 冻结 WavLM / DeWavLM 的 F0 与 Mel 线性探针
 
 三个划分都把退化语音送进冻结、处于 eval 模式的编码器。clean 音频只用来计算参考目标。默认读第 24 个 Transformer 层，不做混层，不使用训练时的辅助头。两个线性探针共享一次特征提取，各自按验证集指标选模。

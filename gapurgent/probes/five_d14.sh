@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Run the five frozen L24 probes. No training jobs are submitted.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source ../gap-env/bin/activate
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+weight=${1:?exported encoder .pt}
+out=${2:?new output directory}
+gpu=${3:-cpu}
+mode=${4:-smoke}
+args=()
+case "$mode" in
+    smoke) args+=(--smoke) ;;
+    quick) ;;
+    *) echo "Expected smoke or quick" >&2; exit 2 ;;
+esac
+if [[ "$gpu" != cpu ]]; then
+    export CUDA_VISIBLE_DEVICES="$gpu"
+    args+=(--device cuda:0)
+fi
+test -r "$weight"
+mkdir "$out"
+LAYER=24 PLC=0 TASK=both bash probes/run_d14.sh "$weight" "$out/acoustic" "$gpu" "$mode"
+python -u -m probes.understanding "$weight" "$out" "${args[@]}"

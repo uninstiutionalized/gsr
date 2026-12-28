@@ -90,7 +90,8 @@ def train(args):
     best = {}
     write_json(out / "config.json", {k: v if not isinstance(v, Path) else str(v.resolve())
                                      for k, v in vars(args).items() if k != "func"})
-    for epoch in range(1, args.epochs + 1):
+    step = 0
+    for epoch in range(1, (args.max_steps or args.epochs) + 1):
         for data in train_set.parts(rng):
             order = torch.randperm(len(data["z"]))
             for idx in order.split(args.batch_frames):
@@ -99,19 +100,26 @@ def train(args):
                 objective = sum(loss(k, m(z), data[k][idx].to(args.device)) for k, m in heads.items())
                 objective.backward()
                 opt.step()
+                step += 1
+                if step == args.max_steps:
+                    break
+            if step == args.max_steps:
+                break
         metrics = evaluate(heads, dev, args.device, breakdown=False)["overall"]
         if "f0" in heads and metrics["voiced_frames"] == 0:
             raise ValueError("No voiced frames on dev, cannot select an F0 checkpoint")
-        row = json.dumps(dict(epoch=epoch, **metrics), allow_nan=False)
+        row = json.dumps(dict(epoch=epoch, step=step, **metrics), allow_nan=False)
         print(row, flush=True)
         with (out / "dev.jsonl").open("a", encoding="utf-8") as fp:
             print(row, file=fp)
         for k, m in heads.items():
             score = metrics["mel_mae" if k == "mel" else "f0_loss"]
             if k not in best or score < best[k]["score"]:
-                best[k] = dict(epoch=epoch, score=score)
+                best[k] = dict(epoch=epoch, step=step, score=score)
                 torch.save(m.state_dict(), out / f"best_{k}.pt")
         write_json(out / "best.json", best)
+        if step == args.max_steps:
+            break
     write_json(out / "run.json", dict(signature=signature, task=args.task,
                excluded=sorted(train_set.paths | dev.paths), best=best))
 
@@ -161,8 +169,10 @@ def main(argv=None):
             p.add_argument("--skip-invalid", action="store_true",
                            help="Log silent, mismatched or unreadable pairs to skipped.jsonl")
             p.add_argument("--workers", type=int, default=0)
+            p.add_argument("--hours", type=positive, help="Seeded URGENT subset using speech_length.scp")
             p.add_argument("--limit", type=positive, help="First N pairs for a smoke run")
         elif name == "train":
+            p.add_argument("--max-steps", type=positive, help="Override epoch budget")
             p.add_argument("--epochs", type=positive, default=10)
             p.add_argument("--batch-frames", type=positive, default=2048)
             p.add_argument("--lr", type=float, default=0.001)
