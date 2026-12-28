@@ -231,14 +231,20 @@ class Trainer:
     def _head_module(self):
         return self.heads.module if self.world_size > 1 else self.heads
 
-    def _objective(self, noisy_feat, clean, update_discriminator=False, info=None):
+    def _objective(self, noisy_feat, clean, update_discriminator=False, info=None, second_feat=None):
         with torch.no_grad():
             if self.heads is None:
                 target = self.teacher(clean, mask=False)
             else:
                 target, extras = self.teacher(clean)
         loss = self.loss_func(noisy_feat, target)
+        if second_feat is not None:
+            loss = (loss + self.loss_func(second_feat, target)) / 2
         components = {"layer24": loss}
+        if second_feat is not None:
+            consistency = self.loss_func(noisy_feat, second_feat)
+            components["noise_invariance"] = consistency
+            loss = loss + self.config.noise_invariance_weight * consistency
         if self.heads is not None:
             preds = self.heads(noisy_feat, clean.shape[-1], info if info is not None else {})
             supervised = preds.pop("supervised", None)
@@ -279,7 +285,7 @@ class Trainer:
         return sums["total"]
 
     def _log_components(self, split, sums, steps, epoch):
-        if self.heads is not None:
+        if self.heads is not None or "noise_invariance" in sums:
             averages = {k: v / steps for k, v in sums.items()}
             # Metric reductions average ranks. Convert label counts to global
             # totals and report per-labeled-example task losses.
@@ -372,9 +378,17 @@ class Trainer:
             noisy = noisy.to(self.device)     # (B, L)
             clean = clean.to(self.device)
 
-            noisy_feat = self.model(noisy, mask=True)  # For PLC, set mask=True
+            second_feat = None
+            if isinstance(info, dict) and "second_view" in info:
+                second = info.pop("second_view").to(self.device)
+                # One DDP forward, with the original per-view PLC masking.
+                noisy = torch.cat((noisy, second), dim=0)
+                noisy_feat, second_feat = self.model(noisy, mask=True).chunk(2, dim=0)
+            else:
+                noisy_feat = self.model(noisy, mask=True)
 
-            loss, components = self._objective(noisy_feat, clean, update_discriminator=True, info=info)
+            loss, components = self._objective(noisy_feat, clean, update_discriminator=True,
+                                               info=info, second_feat=second_feat)
             total_loss = self._accumulate(sums, loss, components)
 
             (loss / self.accum_steps).backward()
@@ -487,10 +501,23 @@ if __name__ == '__main__':
     parser.add_argument('-D', '--device', default='0', help='The index of the available devices, e.g. 0,1,2,3')
 
     parser.add_argument('-A', '--aux', help='Optional clean-target YAML')
+    parser.add_argument("--noise-invariance-weight", type=float,
+                        help="Dream only: paired-view feature MSE weight (default 0)")
     args = parser.parse_args()
     os.environ["CUDA_VISIBLE_DEVICES"] = "" if args.device == "cpu" else args.device
     args.world_size = len(args.device.split(','))
     config = OmegaConf.load(args.config)
+    weight = args.noise_invariance_weight
+    if weight is None:
+        weight = config.get("noise_invariance_weight", 0)
+    if not np.isfinite(weight) or weight < 0:
+        raise ValueError("noise_invariance_weight must be finite and nonnegative")
+    if weight:
+        if config.train_dataset.get("pipeline") != "dream" or config.train_dataset.mode != "train":
+            raise ValueError("Noise invariance requires the Dream training pipeline")
+        config.train_dataset.paired_views = True
+        config.trainer.exp_path += f"_inv{weight}"
+    config.noise_invariance_weight = weight
     if args.aux:
         config.auxiliary = OmegaConf.load(args.aux)
         config.trainer.exp_path += "_" + Path(args.aux).stem

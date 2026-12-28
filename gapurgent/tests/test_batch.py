@@ -21,6 +21,27 @@ class ToyModel(torch.nn.Linear):
 
 
 class TestBatch(unittest.TestCase):
+    def test_noise_invariance(self):
+        t = Trainer.__new__(Trainer)
+        t.heads = None
+        t.teacher = lambda x, mask: x
+        t.loss_func = torch.nn.MSELoss()
+        t.config = Mock(noise_invariance_weight=0.25)
+        clean = torch.tensor([-1., 1.])
+        a, b = [torch.zeros_like(clean, requires_grad=True) for _ in range(2)]
+        loss, terms = t._objective(a, clean, second_feat=b)
+        self.assertEqual(terms["noise_invariance"].item(), 0.)
+        self.assertEqual(loss.item(), 1.)
+        loss.backward()
+        for view in (a, b):
+            torch.testing.assert_close(view.grad, -clean / 2)
+        loss, terms = t._objective(clean, clean, second_feat=-clean)
+        self.assertEqual(terms["noise_invariance"].item(), 4.)
+        self.assertEqual(loss.item(), 3.)
+        baseline, terms = t._objective(clean, clean)
+        self.assertEqual(baseline.item(), 0.)
+        self.assertNotIn("noise_invariance", terms)
+
     def test_two_rank_volume(self):
         root = Path(__file__).resolve().parents[1]
         for suffix in ("", "_full_urgent"):

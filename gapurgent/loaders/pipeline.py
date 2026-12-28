@@ -85,7 +85,8 @@ def catalog(manifest, sources):
 
 class DreamPairs(AudioFileDataset):
     def __init__(self, manifest, policy, default_fs, wav_len, num_per_epoch,
-                 mode, seed=42, sources=None):
+                 mode, seed=42, sources=None, paired_views=False):
+        self.paired_views = paired_views and mode == 'train'
         self.files, pools = catalog(manifest, sources)
         def pool(kind):
             return WeightedFilePool([(name,paths,len(paths))
@@ -122,9 +123,13 @@ class DreamPairs(AudioFileDataset):
         item = super().__getitem__(self.indices[index])
         clean = item["clean"]
         meta = item["metadata"]
-        noisy = self.degrader.degrade(clean, original_sample_rate=meta["original_sample_rate"],
-                                      sample_key=meta["path"])
-        return noisy, clean, {"id": f"utt_{index}", "fs": self.sample_rate, "speech": meta["path"]}
+        options = dict(original_sample_rate=meta["original_sample_rate"], sample_key=meta["path"])
+        info = {"id": f"utt_{index}", "fs": self.sample_rate, "speech": meta["path"]}
+        noisy = self.degrader.degrade(clean, **options)
+        if self.paired_views:
+            # Resample the degradation plan, never the speech crop.
+            info["second_view"] = self.degrader.degrade(clean, **options)
+        return noisy, clean, info
 
     reader = staticmethod(read_clip)
 
