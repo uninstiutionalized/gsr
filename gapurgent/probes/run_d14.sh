@@ -22,17 +22,17 @@ root=${URGENT_TRAIN:-$base/urgent26_track1_universal_se/urgent26_track2_se_datas
 test_root=${URGENT_TEST:-$base/urgent2026_test/track1/nonblind_with_label}
 options=(--encoder "$weight" --layer "${LAYER:-24}" --device "$device" --task "${TASK:-both}")
 if [[ "${PLC:-0}" == 1 ]]; then options+=(--plc); fi
-train_opts=()
-
+train_opts=(--protocol-train)
+epochs=1
 case "$mode" in
-    smoke) options+=(--limit 2 --workers 0); epochs=1 ;;
-    quick) options+=(--workers "${WORKERS:-4}" --skip-invalid); epochs=1
-           train_opts=(--hours 20) ;;
-    full) options+=(--workers "${WORKERS:-4}" --skip-invalid); epochs=${EPOCHS:-10} ;;
+    smoke) options+=(--limit 2 --workers 0); train_steps=(--max-steps 2) ;;
+    quick) options+=(--workers "${WORKERS:-4}"); train_steps=(--fixed-budget) ;;
+    full) options+=(--workers "${WORKERS:-4}" --skip-invalid); epochs=${EPOCHS:-10}
+          train_opts=("${gap[@]}" --gap-split train); train_steps=() ;;
     *) echo "Expected smoke, quick or full" >&2; exit 2 ;;
 esac
 test -r "$weight"
-for split in "$root/data/train_simulation" "$root/data/validation" "$test_root/data/non_blind"; do
+for split in "$root/data/train_simulation" "$test_root/data/non_blind"; do
     for scp in wav.scp spk1.scp; do
         [[ -r "$split/$scp" ]] || { echo "Missing $split/$scp" >&2; exit 1; }
     done
@@ -40,14 +40,13 @@ done
 [[ ! -e "$out" ]] || { echo "Output already exists: $out" >&2; exit 1; }
 mkdir -p "$out"
 probe() { python -u -m probes.acoustic "$@"; }
-probe extract "${options[@]}" "${train_opts[@]}" "${gap[@]}" --gap-split train --pairs "$root/data/train_simulation" --root "$root" --out "$out/train"
-probe extract "${options[@]}" "${gap[@]}" --gap-split validation --pairs "$root/data/validation" --root "$root" --out "$out/dev"
-probe train "${budget[@]}" --train "$out/train" --dev "$out/dev" --task "${TASK:-both}" --epochs "$epochs" \
-    --device "$device" --out "$out/run"
+probe extract "${options[@]}" "${train_opts[@]}" --pairs "$root/data/train_simulation" --root "$root" --out "$out/train"
 # Evaluation must not silently discard any of the official pairs.
 test_options=()
 for opt in "${options[@]}"; do
     if [[ "$opt" != --skip-invalid ]]; then test_options+=("$opt"); fi
 done
 probe extract "${test_options[@]}" --pairs "$test_root/data/non_blind" --root "$test_root" --out "$out/test"
+probe train "${budget[@]}" "${train_steps[@]}" --train "$out/train" --monitor-test "$out/test" --task "${TASK:-both}" --epochs "$epochs" \
+    --device "$device" --out "$out/run"
 probe test --run "$out/run" --data "$out/test" --device "$device" --output "$out/results.json"

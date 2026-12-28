@@ -28,8 +28,13 @@ def write_json(path, obj):
 
 @torch.no_grad()
 def extract(args):
-    pairs = read_pairs(args.pairs, args.root, args.limit)
-    if args.hours:
+    pairs = read_pairs(args.pairs, args.root, None if args.protocol_train else args.limit)
+    if args.protocol_train:
+        from .protocol import TASKS, SEED, SNR
+        args.gap_split, args.seed, args.snr = "train", SEED, SNR
+        random.Random(SEED).shuffle(pairs)
+        pairs = pairs[:args.limit or TASKS["acoustic"]["train"]]
+    elif args.hours:
         lengths = read_scp(args.pairs / "speech_length.scp")
         rates = read_scp(args.pairs / "utt2fs")
         random.Random(34).shuffle(pairs)
@@ -43,8 +48,6 @@ def extract(args):
     if args.gap_split:
         from .gap import GapView
         gap = GapView(args.gap_split, args.snr, args.seed)
-        if args.gap_split == "train":
-            pairs = pairs * 2
     loader = DataLoader(Pairs(pairs, args.task, args.skip_invalid, gap),
                         batch_size=None, num_workers=args.workers)
     model = WavLM_feat(args.encoder, output_layer=args.layer, frozen=True).eval().to(args.device)
@@ -98,7 +101,9 @@ def extract(args):
     # Write the index last so an interrupted cache is never used as a full split.
     write_json(out / "index.json", dict(signature=signature, files=files, task=args.task,
                encoder=str(args.encoder.resolve()), source=str(args.pairs.resolve()),
-               gap_split=args.gap_split, snr=args.snr if gap is not None else None, seed=args.seed if gap is not None else None,
+               gap_split=args.gap_split,
+               snr=args.snr if gap is not None else None,
+               seed=args.seed if gap is not None else None,
                unique_paths=len(clean_paths), clean_paths=sorted(clean_paths), count=len(pairs)-skipped, skipped=skipped))
 
 

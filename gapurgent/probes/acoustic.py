@@ -100,12 +100,20 @@ def utterance_batches(parts, budget, rng):
 
 
 def train(args):
-    train_set, dev = Cache(args.train), Cache(args.dev)
+    monitor_test = args.monitor_test is not None
+    train_set, monitor = Cache(args.train), Cache(args.monitor_test or args.dev)
+    if args.fixed_budget:
+        from .protocol import CONFIG, SEED, TASKS
+        spec = TASKS["acoustic"]
+        if len(train_set.paths) != spec["train"] or monitor.index["count"] != spec["test"]:
+            raise ValueError("Unexpected acoustic split size")
+        args.max_steps = spec["steps"]
+        args.seed, args.lr = SEED, CONFIG["learning_rate"]
     signature = train_set.signature
     if signature.get("version") != 2:
         raise ValueError("Re-extract full utterances with sample counts before training")
     train_set.check(signature, args.task, set())
-    dev.check(signature, args.task, train_set.paths)
+    monitor.check(signature, args.task, train_set.paths)
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     heads = {name: head(name, signature["dim"]).to(args.device) for name in tasks(args.task)}
@@ -133,26 +141,32 @@ def train(args):
                 print(json.dumps(dict(epoch=epoch, ids=ids, seconds=samples / 16000)), file=log)
                 if step == args.max_steps:
                     break
-        metrics = evaluate(heads, dev, args.device, breakdown=False)["overall"]
+        metrics = evaluate(heads, monitor, args.device, breakdown=False)["overall"]
         if "f0" in heads and metrics["voiced_frames"] == 0:
-            raise ValueError("No voiced frames on dev, cannot select an F0 checkpoint")
+            raise ValueError("No voiced frames in monitoring data")
         row = json.dumps(dict(epoch=epoch, step=step, **metrics), allow_nan=False)
         print(row, flush=True)
-        with (out / "dev.jsonl").open("a", encoding="utf-8") as fp:
+        with (out / ("test_curve.jsonl" if monitor_test else "dev.jsonl")).open("a", encoding="utf-8") as fp:
             print(row, file=fp)
-        for k, m in heads.items():
-            score = metrics["mel_mae" if k == "mel" else "f0_loss"]
-            if k not in best or score < best[k]["score"]:
-                best[k] = dict(epoch=epoch, step=step, score=score)
-                torch.save(m.state_dict(), out / f"best_{k}.pt")
-        write_json(out / "best.json", best)
+        if not monitor_test:
+            for k, m in heads.items():
+                score = metrics["mel_mae" if k == "mel" else "f0_loss"]
+                if k not in best or score < best[k]["score"]:
+                    best[k] = dict(epoch=epoch, step=step, score=score)
+                    torch.save(m.state_dict(), out / f"best_{k}.pt")
+            write_json(out / "best.json", best)
         if step == args.max_steps:
             break
+    if monitor_test:
+        for k, m in heads.items():
+            torch.save(m.state_dict(), out / f"last_{k}.pt")
+    excluded = train_set.paths if monitor_test else train_set.paths | monitor.paths
     write_json(out / "run.json", dict(signature=signature, task=args.task,
+               selection="last" if monitor_test else "dev",
                steps=step, frames_seen=seen_frames, frame_hours=seen_frames / 50 / 3600,
                distinct_recordings=len(train_set.paths), cached_views=train_set.index["count"],
                views_seen=seen_views, hours_seen=seen_samples / 57600000, max_seconds=budget.max_seconds,
-               excluded=sorted(train_set.paths | dev.paths), best=best))
+               excluded=sorted(excluded), best=best))
 
 
 def test(args):
@@ -160,13 +174,14 @@ def test(args):
     run = json.loads((args.run / "run.json").read_text(encoding="utf-8"))
     cache.check(run["signature"], run["task"], run["excluded"])
     models = {}
+    prefix = "last" if run.get("selection") == "last" else "best"
     for name in tasks(run["task"]):
         model = head(name, run["signature"]["dim"])
-        model.load_state_dict(torch.load(args.run / f"best_{name}.pt", map_location="cpu",
+        model.load_state_dict(torch.load(args.run / f"{prefix}_{name}.pt", map_location="cpu",
                                          weights_only=True))
         models[name] = model.to(args.device).eval()
     report = evaluate(models, cache, args.device)
-    report.update(signature=run["signature"], best=run["best"], data=str(args.data.resolve()),
+    report.update(signature=run["signature"], selection=run.get("selection", "dev"), best=run["best"], data=str(args.data.resolve()),
                   utterances=cache.index["count"], skipped=cache.index["skipped"])
     print(json.dumps(report, indent=2, allow_nan=False))
     if args.output:
@@ -184,7 +199,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True)
     for name, func, paths in (("extract", extract, ["pairs", "encoder", "out"]),
-                              ("train", train, ["train", "dev", "out"]),
+                              ("train", train, ["train", "out"]),
                               ("test", test, ["run", "data"])):
         p = sub.add_parser(name)
         p.set_defaults(func=func)
@@ -200,12 +215,17 @@ def main(argv=None):
             p.add_argument("--skip-invalid", action="store_true",
                            help="Log silent, mismatched or unreadable pairs to skipped.jsonl")
             p.add_argument("--workers", type=int, default=0)
+            p.add_argument("--protocol-train", action="store_true")
             p.add_argument("--gap-split", choices=("train", "validation"))
             p.add_argument("--snr", type=int, nargs=2, default=(-5, 15))
             p.add_argument("--seed", type=int, default=34)
             p.add_argument("--hours", type=positive, help="Seeded URGENT subset using speech_length.scp")
             p.add_argument("--limit", type=positive, help="First N pairs for a smoke run")
         elif name == "train":
+            monitor = p.add_mutually_exclusive_group(required=True)
+            monitor.add_argument("--monitor-test", type=Path, help="Log test; always use last update")
+            monitor.add_argument("--dev", type=Path, help="Legacy separate development-set selection")
+            p.add_argument("--fixed-budget", action="store_true")
             p.add_argument("--max-steps", type=positive, help="Override epoch budget")
             p.add_argument("--epochs", type=positive, default=10)
             p.add_argument("--batch-config", type=Path, default=DEFAULT)

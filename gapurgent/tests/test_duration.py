@@ -23,6 +23,15 @@ class DurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             DurationBudget.load(seconds=0)
 
+    def test_fixed_steps_repeat_cached_ids(self):
+        budget = DurationBudget.load(seconds=7)
+        lengths = [16000 * i for i in (2, 5, 12, 1)]
+        plan = budget.plan(lengths, random.Random(34), 25)
+        self.assertEqual(len(plan), 25)
+        self.assertEqual(plan, budget.plan(lengths, random.Random(34), 25))
+        self.assertEqual({i for b in plan for i in b}, set(range(4)))
+        self.assertTrue(all(len(b) == 1 or sum(lengths[i] for i in b) <= 112000 for b in plan))
+
     def test_audio_boundaries(self):
         # Variable-length features from two shards, including an over-budget clip.
         def shard(ids):

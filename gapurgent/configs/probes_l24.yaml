@@ -1,0 +1,9 @@
+seed: 34
+snr: [-5, 15]
+layer: 24
+learning_rate: 0.001
+tasks:
+  acoustic: {train: 12262, test: 1023, steps: 2500, hours: 20}
+  pr: {train: 2810, test: 2620, steps: 2500, hours: 10}
+  sid: {train: 12510, test: 8251, steps: 3500, per_speaker: 10}
+  er: {train: 4446, test: 1085, steps: 1500}

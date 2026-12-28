@@ -55,3 +55,11 @@ class DurationBudget:
             plan.append(batch)
         rng.shuffle(plan)
         return plan
+
+    def plan(self, samples, rng, steps):
+        if not samples or steps <= 0:
+            raise ValueError("Expected nonempty lengths and positive step count")
+        result = []
+        while len(result) < steps:
+            result.extend(self.batches(samples, rng)[:steps - len(result)])
+        return result

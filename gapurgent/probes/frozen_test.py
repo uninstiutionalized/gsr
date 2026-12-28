@@ -53,7 +53,7 @@ def index(folder):
 def load_test(args, task, p, uid, target):
     folder = directory(args.test_root, *args.snr, args.seed) / task
     if not (folder / "manifest.jsonl").is_file():
-        return render((*args.snr, args.seed, p, uid))
+        raise FileNotFoundError(f"Missing fixed test cache: {folder}. Run python -m probes.frozen_test")
     row = index(folder)[uid]
     if target != row["target"]:
         raise ValueError(f"Label mismatch for {uid}")
@@ -68,7 +68,7 @@ def build(args):
     root.mkdir(parents=True, exist_ok=True)
     for task in ("pr", "sid", "er"):
         labels, splits = records(task, False)
-        rows = splits[2]
+        rows = splits[-1]
         jobs = [(*args.snr, args.seed, p, str(p.relative_to(ROOT))) for p, _ in rows]
         target = root / task
         if target.exists():

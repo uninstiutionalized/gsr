@@ -475,8 +475,7 @@ def codec_compression(
         )
         output = module.apply(torch.tensor(speech_sample), fs).numpy()
     except Exception as e:
-        print(format, encoder, qscale, flush=True)
-        print(e, flush=True)
+        raise RuntimeError(f"GAP codec failed: {format=} {encoder=} {qscale=}") from e
 
     if output.shape[0] < speech_sample.shape[0]:
         zeros = np.zeros((speech_sample.shape[0] - output.shape[0], output.shape[1]))

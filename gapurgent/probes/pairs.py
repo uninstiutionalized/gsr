@@ -116,9 +116,7 @@ class Pairs(Dataset):
             noisy, clean = mono(noisy_path), mono(clean_path)
         else:
             # Start from the reference only; never re-degrade the official noisy pair.
-            view = index // (len(self.pairs) // 2) if self.gap.split == "train" else 0
-            noisy, clean, condition = self.gap.render(clean_path, uid, view)
-            uid = f"{uid}@{view}"
+            noisy, clean, condition = self.gap.render(clean_path, uid, 0)
         if abs(len(noisy) - len(clean)) > 1:
             raise ValueError(f"{uid}: unaligned lengths after resampling: {len(noisy)}, {len(clean)}")
         n = min(len(noisy), len(clean))
