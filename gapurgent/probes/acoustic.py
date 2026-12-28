@@ -103,11 +103,12 @@ def train(args):
     monitor_test = args.monitor_test is not None
     train_set, monitor = Cache(args.train), Cache(args.monitor_test or args.dev)
     if args.fixed_budget:
-        from .protocol import CONFIG, SEED, TASKS
+        from .protocol import CONFIG, SEED, TASKS, evaluation_steps
         spec = TASKS["acoustic"]
         if len(train_set.paths) != spec["train"] or monitor.index["count"] != spec["test"]:
             raise ValueError("Unexpected acoustic split size")
         args.max_steps = spec["steps"]
+        checks = evaluation_steps("acoustic", args.max_steps)
         args.seed, args.lr = SEED, CONFIG["learning_rate"]
     signature = train_set.signature
     if signature.get("version") != 2:
@@ -128,13 +129,19 @@ def train(args):
         raise ValueError("Fixed L24 training requires the default duration budget")
 
     def monitor_step(epoch, step):
-        metrics = evaluate(heads, monitor, args.device, breakdown=False)["overall"]
+        final = step == args.max_steps if args.max_steps else epoch == args.epochs
+        report = evaluate(heads, monitor, args.device, breakdown=monitor_test and final)
+        metrics = report["overall"]
         if "f0" in heads and metrics["voiced_frames"] == 0:
             raise ValueError("No voiced frames in monitoring data")
         row = json.dumps(dict(epoch=epoch, step=step, **metrics), allow_nan=False)
         print(row, flush=True)
         with (out / ("test_curve.jsonl" if monitor_test else "dev.jsonl")).open("a", encoding="utf-8") as fp:
             print(row, file=fp)
+        if monitor_test and final:
+            report.update(signature=signature, selection="last", best={}, data=str(args.monitor_test.resolve()),
+                          utterances=monitor.index["count"], skipped=monitor.index["skipped"])
+            write_json(out / "results.json", report)
         if not monitor_test:
             for k, m in heads.items():
                 score = metrics["mel_mae" if k == "mel" else "f0_loss"]
@@ -158,7 +165,7 @@ def train(args):
                 seen_views += len(ids)
                 seen_samples += samples
                 print(json.dumps(dict(epoch=epoch, ids=ids, seconds=samples / 16000)), file=log)
-                if args.fixed_budget and (step == args.max_steps or step % spec["eval_step"] == 0):
+                if args.fixed_budget and step in checks:
                     monitor_step(epoch, step)
                 if step == args.max_steps:
                     break

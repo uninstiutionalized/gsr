@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from models.wavlm.feature_extractor_plc import WavLM_feat
-from .protocol import CONFIG, SNR, SEED, TASKS
+from .protocol import CONFIG, SNR, SEED, TASKS, evaluation_steps
 from .gap import GapView
 from .frozen_test import load_test
 from loaders.duration import DurationBudget
@@ -142,6 +142,7 @@ def run(model, task, args):
     opt = torch.optim.Adam(head.parameters(), lr=CONFIG['learning_rate'])
     budget = DurationBudget.load()
     steps = 2 if args.smoke else TASKS[task]["steps"]
+    checks = evaluation_steps(task, steps)
     examples = seen = 0
     with (out / "batches.jsonl").open("w") as batches:
         for step, batch in enumerate(budget.iter_batches(lengths, rng, steps), 1):
@@ -162,7 +163,7 @@ def run(model, task, args):
                 raise FloatingPointError(f"{task} loss at {step}")
             loss.backward()
             opt.step()
-            if step == steps or step % TASKS[task]["eval_step"] == 0:
+            if step in checks:
                 metrics = evaluate(head, test, device, task)
                 print(task, "test", step, metrics, flush=True)
                 with (out / "test_curve.jsonl").open("a") as log:

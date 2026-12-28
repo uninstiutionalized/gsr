@@ -13,22 +13,16 @@ bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quic
 
 | 探针 | 训练集 | 条数 | 约小时 | 更新步数 | 监测间隔（步） | 测试 |
 |---|---|---:|---:|---:|---:|---|
-| F0 + Mel | URGENT train_simulation 的 spk1.scp | 307,623 | 500.00 | 各 500,000 | 5,000 | URGENT non_blind 1,023 对 |
-| PR | LibriSpeech train-clean-100 | 28,539 | 100.59 | 500,000 | 1,000 | test-clean 2,620 条 |
-| SID | VoxCeleb1 split 1 全量 | 138,361 | 318.41 | 500,000 | 5,000 | split 3 共 8,251 条 |
-| ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 50,000 | 1,000 | Session 1 共 1,085 条 |
+| F0 + Mel | URGENT train_simulation 的 spk1.scp | 307,623 | 500.00 | 各 500,000 | 50,000 | URGENT non_blind 1,023 对 |
+| PR | LibriSpeech train-clean-100 | 28,539 | 100.59 | 500,000 | 50,000 | test-clean 2,620 条 |
+| SID | VoxCeleb1 split 1 全量 | 138,361 | 318.41 | 500,000 | 50,000 | split 3 共 8,251 条 |
+| ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 50,000 | 5,000 | Session 1 共 1,085 条 |
 
-首轮用于观察收敛，按优化器更新次数停止，实际累计音频时长只用于记录。声学任务按种子打乱 URGENT 清单，整句累加到 500 小时，两个头同步更新。每个编码器共 1,550,000 次更新。各任务在指定间隔和最后一步写入 test_curve.jsonl，批次明细逐批写入 batches.jsonl。quick 为正式入口，短测用 smoke。
+首轮用于观察收敛，按优化器更新次数停止，实际累计音频时长只用于记录。声学任务按种子打乱 URGENT 清单，整句累加到 500 小时，两个头同步更新。每个编码器共 1,550,000 次更新。各组直接在固定测试集上评测 10 次，最后一步只评测一次。结果写入 test_curve.jsonl，批次明细逐批写入 batches.jsonl。quick 为正式入口，短测用 smoke。
 
 训练时从原音频提取特征，在提取时在线调用 GAP URGENT 管线。种子 34，按 split、录音 ID 和 view=0 派生随机种子，SNR 在 −5 到 15 dB 内随机采样。每条只取一个退化版本，不预生成训练音频。后续更新复用特征，重跑同一配置时复现相同退化。五项统一读取 configs/d14_urgent_utterance.yaml。整句按 2 秒跨度分桶，桶内打乱，按未填充的音频总时长累加到最多 90 秒。下一条放不下就另开一批，单条超过 90 秒时独立成批，尾批保留。正式脚本忽略旧的 BATCH_SECONDS 和 BATCH_CONFIG 环境变量。
 
 理解测试集每条录音从留出的混合来源随机生成一份，固定后跨模型复用，合计 11,956 条。F0 和 Mel 直接复用官方配对。五项均不另划验证集，test 仅监测，报告最后一步。若据此选择编码器，结果按开发评测解释。
-
-在 ~/WORK/gsr/gapurgent 下运行，使用新输出目录。
-
-```bash
-bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-l24-fixed 0 quick
-```
 
 # 冻结 WavLM / DeWavLM 的 F0 与 Mel 线性探针
 
@@ -36,13 +30,13 @@ bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-l24-fixed 0 
 
 ## D14 直接运行
 
-在 `gsr/gapurgent` 运行。使用 [D14 环境](../D14.md) 和本地权重。脚本不下载数据。每次用新的输出目录，参数依次是导出的权重、输出路径、单张 GPU 编号或 cpu、smoke 或 full。缺省为 CPU 短测。
+在 `gsr/gapurgent` 运行。使用 [D14 环境](../D14.md) 和本地权重。脚本不下载数据。每次用新的输出目录，参数依次是导出的权重、输出路径、单张 GPU 编号或 cpu、smoke、quick 或 full。缺省为 CPU 短测。
 
 ```bash
-# 各取训练和非盲测试清单的前 2 条，训练 1 轮
+# 训练和非盲测试各取 2 条，短测 2 步
 bash probes/run_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/probe-smoke cpu smoke
 
-# 全量对比。将 0 替换成实际分配的卡号
+# 独立声学实验使用 full 按轮训练。五项正式评测使用文首 quick 命令
 bash probes/run_d14.sh ../weights/WavLM-Large.pt ../runs/probe-wavlm-l24 0 full
 bash probes/run_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/probe-omni-l24 0 full
 
@@ -50,7 +44,7 @@ bash probes/run_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/probe-omni-l24 0 f
 LAYER=12 TASK=mel bash probes/run_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/probe-omni-l12-mel 0 full
 ```
 
-自己的蒸馏模型先用 [export_dewavlm.py](../export_dewavlm.py) 导出包含 cfg、model 的 .pt。只加载可信权重。默认关闭丢包掩码以统一比较，`PLC=1` 启用已有的 GAP 丢包检测。对照组应保持 PLC、数据及层选择一致。全量默认 `WORKERS=4`、`EPOCHS=10`。pYIN 在 CPU 上计算。全量每个编码器每层约需 **580 GB** 磁盘，按约 709 小时训练音频、两次退化、每秒 50 帧、1024 维 FP16 特征和 FP32 目标估算。请先短测并核对配额。只换探针可直接重用已生成的缓存。
+自己的蒸馏模型先用 [export_dewavlm.py](../export_dewavlm.py) 导出包含 cfg、model 的 .pt。只加载可信权重。默认关闭丢包掩码以统一比较，`PLC=1` 启用已有的 GAP 丢包检测。对照组应保持 PLC、数据及层选择一致。全量默认 `WORKERS=4`、`EPOCHS=10`。pYIN 在 CPU 上计算。只换探针可直接重用已生成的缓存。
 
 ### 配对清单
 
@@ -72,9 +66,6 @@ base=../runs/probe-omni-l24
 # 用已有 both 缓存重新单独训练 F0
 python -m probes.acoustic train --train "$base/train" --monitor-test "$base/test" \
   --out "$base/f0-only" --task f0 --epochs 10 --seed 34
-python -m probes.acoustic test --data "$base/test" --run "$base/f0-only" \
-  --output "$base/f0-only/results.json"
-
 # 从自己的 TSV 提取。为 train、test 分别指定清单和输出路径
 python -m probes.acoustic extract --pairs pairs.tsv --encoder ../weights/WavLM-Large.pt \
   --out ../runs/my-probe/train --layer 24 --task both --device cpu

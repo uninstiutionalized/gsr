@@ -65,6 +65,3 @@ class DurationBudget:
                 steps -= 1
                 if not steps:
                     return
-
-    def plan(self, samples, rng, steps):
-        return list(self.iter_batches(samples, rng, steps))

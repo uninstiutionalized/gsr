@@ -47,4 +47,4 @@ done
 probe extract "${test_options[@]}" --pairs "$test_root/data/non_blind" --root "$test_root" --out "$out/test"
 probe train "${train_steps[@]}" --train "$out/train" --monitor-test "$out/test" --task "${TASK:-both}" --epochs "$epochs" \
     --device "$device" --out "$out/run"
-probe test --run "$out/run" --data "$out/test" --device "$device" --output "$out/results.json"
+mv "$out/run/results.json" "$out/results.json"

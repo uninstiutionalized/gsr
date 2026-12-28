@@ -93,9 +93,11 @@ class TestAcousticProbes(unittest.TestCase):
             self.assertEqual(len((monitored / "test_curve.jsonl").read_text().splitlines()), 2)
             self.assertFalse((monitored / "best.json").exists())
             self.assertTrue((monitored / "last_f0.pt").exists())
+            final = json.loads((monitored / "results.json").read_text())
             main(["test", "--device", "cpu", "--run", str(monitored), "--data", str(p / "test"),
                   "--output", str(monitored / "results.json")])
             self.assertEqual(json.loads((monitored / "results.json").read_text())["selection"], "last")
+            self.assertEqual(final, json.loads((monitored / "results.json").read_text()))
             for task in ("both", "mel", "f0"):
                 run = p / task
                 main(["train", "--task", task, "--device", "cpu", "--train", str(p / "train"),

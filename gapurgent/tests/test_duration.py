@@ -10,6 +10,14 @@ from probes.frozen_test import index
 
 
 class DurationTests(unittest.TestCase):
+    def test_test_set_schedule(self):
+        from probes.protocol import TASKS, evaluation_steps
+        for task in ("acoustic", "pr", "sid", "er"):
+            interval = 5000 if task == "er" else 50000
+            self.assertEqual(evaluation_steps(task, TASKS[task]["steps"]),
+                             {i * interval for i in range(1, 11)})
+            self.assertEqual(evaluation_steps(task, 2), {2})
+
     def test_probe_budget_boundaries(self):
         budget = DurationBudget.load()
         self.assertEqual((budget.max_seconds, budget.bucket_seconds), (90, 2))
@@ -36,9 +44,9 @@ class DurationTests(unittest.TestCase):
     def test_fixed_steps_repeat_cached_ids(self):
         budget = DurationBudget.load(seconds=7)
         lengths = [16000 * i for i in (2, 5, 12, 1)]
-        plan = budget.plan(lengths, random.Random(34), 25)
+        plan = list(budget.iter_batches(lengths, random.Random(34), 25))
         self.assertEqual(len(plan), 25)
-        self.assertEqual(plan, budget.plan(lengths, random.Random(34), 25))
+        self.assertEqual(plan, list(budget.iter_batches(lengths, random.Random(34), 25)))
         self.assertEqual({i for b in plan for i in b}, set(range(4)))
         self.assertTrue(all(len(b) == 1 or sum(lengths[i] for i in b) <= 112000 for b in plan))
 
