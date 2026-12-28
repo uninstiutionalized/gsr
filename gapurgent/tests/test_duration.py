@@ -1,0 +1,47 @@
+import random
+import tempfile
+import unittest
+from pathlib import Path
+
+import torch
+from loaders.duration import DurationBudget
+from probes.acoustic import utterance_batches
+from probes.frozen_test import index
+
+
+class DurationTests(unittest.TestCase):
+    def test_duration_bounds_and_replay(self):
+        budget = DurationBudget.load(seconds=10)
+        lengths = [16000 * d for d in [4, 1, 10, 3, 27, 3, 5, 2, 1, 1, 3]]
+        batches = budget.batches(lengths, random.Random(34))
+        self.assertEqual(batches, budget.batches(lengths, random.Random(34)))
+        self.assertEqual(sorted(i for b in batches for i in b), list(range(len(lengths))))
+        self.assertIn([4], batches)
+        self.assertTrue(any(len(b) > 1 for b in batches))
+        for b in batches:
+            self.assertTrue(sum(lengths[i] for i in b) <= 160000 or len(b) == 1)
+        with self.assertRaises(ValueError):
+            DurationBudget.load(seconds=0)
+
+    def test_audio_boundaries(self):
+        # Variable-length features from two shards, including an over-budget clip.
+        def shard(ids):
+            z = torch.cat([torch.full((i * 50, 1), float(i)) for i in ids])
+            return dict(segments=[(str(i), "gap", i*50) for i in ids],
+                        samples=[i * 16000 for i in ids], z=z, mel=2*z)
+        found = []
+        for batch, ids, samples in utterance_batches(
+                [shard([2, 5]), shard([3, 18])], DurationBudget.load(seconds=10), random.Random(9)):
+            found.extend(ids)
+            self.assertEqual(samples, sum(map(int, ids)) * 16000)
+            torch.testing.assert_close(batch["z"], shard(list(map(int, ids)))["z"])
+            torch.testing.assert_close(batch["mel"], batch["z"] * 2)
+        self.assertEqual(sorted(map(int, found)), [2, 3, 5, 18])
+
+    def test_test_cache_truncation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "manifest.jsonl").write_text('{"uid":"u","length":4,"offset":0}\n')
+            (root / "audio.f32").write_bytes(b"")
+            with self.assertRaises(ValueError):
+                index(root)

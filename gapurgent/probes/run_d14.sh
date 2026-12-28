@@ -6,6 +6,8 @@ source ../gap-env/bin/activate
 export LD_LIBRARY_PATH="${GAP_FFMPEG:-$HOME/miniconda3/envs/longaudio_agent}/lib:${LD_LIBRARY_PATH:-}"
 gap=(--snr "${SNR_MIN:--5}" "${SNR_MAX:-15}" --seed "${GAP_SEED:-34}")
 export PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+budget=(--batch-config "${BATCH_CONFIG:-configs/d14_urgent_utterance.yaml}")
+if [[ -n "${BATCH_SECONDS:-}" ]]; then budget+=(--batch-seconds "$BATCH_SECONDS"); fi
 weight=${1:?specify an exported encoder .pt}
 out=${2:?specify an output directory}
 gpu=${3:-cpu}
@@ -40,7 +42,12 @@ mkdir -p "$out"
 probe() { python -u -m probes.acoustic "$@"; }
 probe extract "${options[@]}" "${train_opts[@]}" "${gap[@]}" --gap-split train --pairs "$root/data/train_simulation" --root "$root" --out "$out/train"
 probe extract "${options[@]}" "${gap[@]}" --gap-split validation --pairs "$root/data/validation" --root "$root" --out "$out/dev"
-probe train --train "$out/train" --dev "$out/dev" --task "${TASK:-both}" --epochs "$epochs" \
+probe train "${budget[@]}" --train "$out/train" --dev "$out/dev" --task "${TASK:-both}" --epochs "$epochs" \
     --device "$device" --out "$out/run"
-probe extract "${options[@]}" --pairs "$test_root/data/non_blind" --root "$test_root" --out "$out/test"
+# Evaluation must not silently discard any of the official pairs.
+test_options=()
+for opt in "${options[@]}"; do
+    if [[ "$opt" != --skip-invalid ]]; then test_options+=("$opt"); fi
+done
+probe extract "${test_options[@]}" --pairs "$test_root/data/non_blind" --root "$test_root" --out "$out/test"
 probe test --run "$out/run" --data "$out/test" --device "$device" --output "$out/results.json"

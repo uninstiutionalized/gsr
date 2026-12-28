@@ -15,6 +15,8 @@ from torch.nn.utils.rnn import pad_sequence
 
 from models.wavlm.feature_extractor_plc import WavLM_feat
 from .gap import GapView, SPLITS
+from .frozen_test import load_test
+from loaders.duration import DEFAULT, DurationBudget
 from .cache import write_json
 
 
@@ -90,21 +92,27 @@ def records(task, smoke):
 
 @torch.no_grad()
 def encode(model, task, rows, split, dest, args):
-    gap = GapView(split, args.snr, args.seed, seconds=4 if task == "sid" else 0)
+    gap = GapView(split, args.snr, args.seed)
     data = []
-    samples = 0
+    lengths = []
     with dest.open("w") as log:
         for view in range(2 if split == "train" else 1):
             for p, y in rows:
                 uid = str(p.relative_to(ROOT))
-                x, _, meta = gap.render(p, uid, view)
+                if split == "test_assets":
+                    wave, meta = load_test(args, task, p, uid, y)
+                    x = torch.from_numpy(wave)
+                else:
+                    x, _, meta = gap.render(p, uid, view)
+                if len(x) != meta["length"]:
+                    raise ValueError(f"Unexpected crop: {uid}")
                 print(json.dumps(dict(meta, target=y)), file=log)
-                samples += len(x)
+                lengths.append(len(x))
                 z = model(x[None].to(args.device), mask=False)[0]
                 if task != "pr":
                     z = z.mean(0)
                 data.append((z.cpu().half(), y))
-    return data, samples / 16000
+    return data, lengths
 
 
 @torch.no_grad()
@@ -139,16 +147,17 @@ def run(model, task, args):
     train, dev, test = [part[0] for part in encoded]
     head = torch.nn.Linear(model.cfg.encoder_embed_dim, len(labels)).to(device)
     opt = torch.optim.Adam(head.parameters(), lr=1e-3)
-    batch = 2 if args.smoke else {"pr": 8, "sid": 32, "er": 16}[task]
-    # Traverse every view before reuse. Two passes for shorter PR and ER sets.
+    budget = DurationBudget.load(args.batch_config, args.batch_seconds)
+    lengths = encoded[0][1]
     passes = 1 if args.smoke or task == "sid" else 2
-    steps = passes * ((len(train) + batch - 1) // batch)
+    plan = [batch for _ in range(passes) for batch in budget.batches(lengths, rng)]
+    steps = len(plan)
+    write_json(out / "batches.json", [
+        dict(rows=batch, seconds=sum(lengths[i] for i in batch) / 16000)
+        for batch in plan])
     best = float("inf")
-    for step in range(1, steps + 1):
-        offset = ((step - 1) % (steps // passes)) * batch
-        if offset == 0:
-            rng.shuffle(train)
-        z, y = zip(*train[offset:offset+batch])
+    for step, batch in enumerate(plan, 1):
+        z, y = zip(*(train[i] for i in batch))
         opt.zero_grad(set_to_none=True)
         if task == "pr":
             logits = head(pad_sequence(z).float().to(device))
@@ -171,7 +180,8 @@ def run(model, task, args):
     write_json(out / "results.json", dict(task=task, layer=24, encoder=str(args.encoder),
                smoke=args.smoke, steps=steps, selected=selected, sizes=list(map(len, groups)),
                seed=args.seed, snr=args.snr, train_views=len(train),
-               examples_seen=passes * len(train), hours_seen=passes * encoded[0][1] / 3600,
+               examples_seen=passes * len(train), max_seconds=budget.max_seconds,
+               hours_seen=passes * sum(lengths) / 16000 / 3600,
                test=evaluate(head, test, device, task)))
 
 
@@ -180,6 +190,9 @@ if __name__ == "__main__":
     parser.add_argument("encoder", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--batch-config", type=Path, default=DEFAULT)
+    parser.add_argument("--batch-seconds", type=float)
+    parser.add_argument("--test-root", default="../data/probe_test")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--tasks", nargs="+", choices=["pr", "sid", "er"], default=["pr", "sid", "er"])
     parser.add_argument("--snr", type=int, nargs=2, default=(-5, 15))

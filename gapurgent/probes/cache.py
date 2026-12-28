@@ -50,11 +50,11 @@ def extract(args):
     model = WavLM_feat(args.encoder, output_layer=args.layer, frozen=True).eval().to(args.device)
     if not 1 <= args.layer <= model.cfg.encoder_layers:
         raise ValueError("Layer outside the encoder")
-    signature = dict(version=1, encoder_sha256=digest(args.encoder), layer=args.layer,
+    signature = dict(version=2, encoder_sha256=digest(args.encoder), layer=args.layer,
                      plc=args.plc, dim=model.cfg.encoder_embed_dim)
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
-    files, segments, buffers = [], [], {}
+    files, segments, buffers, samples = [], [], {}, []
     frames = 0
     clean_paths = set()
     skipped = 0
@@ -62,7 +62,7 @@ def extract(args):
     def flush():
         part = f"part-{len(files):06d}.pt"
         tensors = {k: torch.cat(v) for k, v in buffers.items()}
-        torch.save(dict(segments=segments, **tensors), out / part)
+        torch.save(dict(segments=segments, samples=samples, **tensors), out / part)
         files.append(part)
 
     for i, (uid, group, noisy, targets) in enumerate(tqdm(loader, desc="Extract")):
@@ -80,7 +80,8 @@ def extract(args):
         # at a time to avoid both attention and layer norm over batch padding.
         z = model(noisy[None].to(args.device), mask=args.plc)[0].cpu().half()
         length = 1 + (len(noisy) - WINDOW) // HOP
-        for key, value in dict(z=z, **targets).items():
+        samples.append(len(noisy))
+        for key, value in dict(z=z[:length], **targets).items():
             if len(value) != length or not torch.isfinite(value).all():
                 raise ValueError(f"{uid}: unexpected length or non-finite {key}")
             buffers.setdefault(key, []).append(value)
@@ -88,7 +89,7 @@ def extract(args):
         frames += length
         if frames >= 32000:
             flush()
-            segments, buffers, frames = [], {}, 0
+            segments, buffers, frames, samples = [], {}, 0, []
     if frames:
         flush()
     if not files:

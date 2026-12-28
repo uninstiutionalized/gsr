@@ -34,11 +34,11 @@ def assets(split):
 
 
 class GapView(URGENT3Dataset):
-    def __init__(self, split, snr=(-5, 15), seed=34, seconds=0):
+    def __init__(self, split, snr=(-5, 15), seed=34):
         if snr[0] >= snr[1]:
             raise ValueError("Expected increasing SNR bounds")
         self.split, self.seed, self.snr_range = split, seed, snr
-        self.default_fs, self.wav_len, self.random_start = 16000, seconds, True
+        self.default_fs, self.wav_len, self.random_start = 16000, 0, False
         mode = "train" if split == "train" else "validation"
         self.config = OmegaConf.load(f"configs/d14_sim_{mode}.yaml")
         self.augmentations = list(self.config.augmentations)
@@ -52,17 +52,24 @@ class GapView(URGENT3Dataset):
             pools = assets(self.split)
             self.noise_dic, self.rir_dic = pools["noise"], pools["rir"]
         key = f"{self.seed}:{self.split}:{uid}:{view}".encode()
-        seed = int.from_bytes(hashlib.blake2s(key, digest_size=8).digest(), "little")
         state, np_state = random.getstate(), np.random.get_state()
         try:
-            random.seed(seed)
-            np.random.seed(seed % 2**32)
-            noisy, target, meta = self.simulate(
-                dict(id=uid, uid=uid, path=str(path)), seed, trace=True)
+            # A codec or severe clipping can silence a view. Keep the original
+            # recording and label; resample only the degradation deterministically.
+            for attempt in range(5):
+                token = key if not attempt else key + f":retry{attempt}".encode()
+                seed = int.from_bytes(hashlib.blake2s(token, digest_size=8).digest(), "little")
+                random.seed(seed)
+                np.random.seed(seed % 2**32)
+                noisy, target, meta = self.simulate(
+                    dict(id=uid, uid=uid, path=str(path)), seed, trace=True)
+                if np.isfinite(noisy).all() and np.any(noisy):
+                    meta["retries"] = attempt
+                    break
+            else:
+                raise ValueError(f"Invalid GAP simulation for {uid} view {view}")
         finally:
             random.setstate(state)
             np.random.set_state(np_state)
-        if not np.isfinite(noisy).all() or not np.any(noisy):
-            raise ValueError(f"Invalid GAP simulation for {uid} view {view}")
         meta["view"] = view
         return torch.from_numpy(noisy[0]), torch.from_numpy(target[0]), meta

@@ -124,10 +124,10 @@ class Pairs(Dataset):
         n = min(len(noisy), len(clean))
         if n < WINDOW:
             raise ValueError(f"{uid}: fewer than {WINDOW} samples")
-        # Keep full receptive fields only. Passing this exact length also
-        # prevents WavLM_feat.pad from rounding up an incomplete final frame.
-        n = WINDOW + (n - WINDOW) // HOP * HOP
-        noisy, clean = noisy[:n], clean[:n]
+        # Keep all waveform samples. Only complete receptive fields have labels.
+        if len(noisy) != len(clean):
+            noisy = torch.nn.functional.pad(noisy, (0, len(clean) - n))
+            clean = torch.nn.functional.pad(clean, (0, len(noisy) - len(clean)))
         if not noisy.any() or not clean.any():
             raise ValueError(f"{uid}: silent pair, check simulation or exclude explicitly")
         targets = {}

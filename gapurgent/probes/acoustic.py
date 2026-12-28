@@ -1,5 +1,7 @@
 """Train and evaluate independent linear probes on frozen degraded speech."""
 import argparse
+from itertools import islice
+from loaders.duration import DEFAULT, DurationBudget
 from collections import defaultdict
 import json
 from pathlib import Path
@@ -63,6 +65,7 @@ def evaluate(models, cache, device, breakdown=True):
     groups = defaultdict(lambda: defaultdict(int))
     for data in cache.parts():
         segments = data.pop("segments")
+        data.pop("samples", None)
         z = data["z"].to(device, dtype=torch.float32)
         pred = {name: model(z).cpu() for name, model in models.items()}
         add_metrics(total, pred, data)
@@ -76,9 +79,31 @@ def evaluate(models, cache, device, breakdown=True):
     return {"overall": summarize(total), "by_condition": {k: summarize(v) for k, v in groups.items()}}
 
 
+def utterance_batches(parts, budget, rng):
+    # Limit RAM to a few shards. Each slice spans exactly one complete utterance.
+    parts = iter(parts)
+    while block := list(islice(parts, budget.buffer_shards)):
+        spans, lengths = [], []
+        for part in block:
+            pos = 0
+            for i, (uid, _, frames) in enumerate(part["segments"]):
+                spans.append((part, slice(pos, pos + frames), uid))
+                lengths.append(part["samples"][i])
+                pos += frames
+            if pos != len(part["z"]):
+                raise ValueError("Cache segment lengths disagree")
+        for ids in budget.batches(lengths, rng):
+            selected = [spans[i] for i in ids]
+            keys = set(block[0]) - {"segments", "samples"}
+            batch = {k: torch.cat([part[k][sl] for part, sl, _ in selected]) for k in keys}
+            yield batch, [row[2] for row in selected], sum(lengths[i] for i in ids)
+
+
 def train(args):
     train_set, dev = Cache(args.train), Cache(args.dev)
     signature = train_set.signature
+    if signature.get("version") != 2:
+        raise ValueError("Re-extract full utterances with sample counts before training")
     train_set.check(signature, args.task, set())
     dev.check(signature, args.task, train_set.paths)
     torch.manual_seed(args.seed)
@@ -90,23 +115,24 @@ def train(args):
     best = {}
     write_json(out / "config.json", {k: v if not isinstance(v, Path) else str(v.resolve())
                                      for k, v in vars(args).items() if k != "func"})
-    step = seen_frames = seen_views = 0
+    budget = DurationBudget.load(args.batch_config, args.batch_seconds)
+    step = seen_frames = seen_views = seen_samples = 0
     for epoch in range(1, (args.max_steps or args.epochs) + 1):
-        for data in train_set.parts(rng):
-            seen_views += len(data["segments"])
-            order = torch.randperm(len(data["z"]))
-            for idx in order.split(args.batch_frames):
-                z = data["z"][idx].to(args.device, dtype=torch.float32)
+        batches = utterance_batches(train_set.parts(rng), budget, rng)
+        with (out / "batches.jsonl").open("a") as log:
+            for data, ids, samples in batches:
+                z = data["z"].to(args.device, dtype=torch.float32)
                 opt.zero_grad(set_to_none=True)
-                objective = sum(loss(k, m(z), data[k][idx].to(args.device)) for k, m in heads.items())
+                objective = sum(loss(k, m(z), data[k].to(args.device)) for k, m in heads.items())
                 objective.backward()
                 opt.step()
                 step += 1
-                seen_frames += len(idx)
+                seen_frames += len(z)
+                seen_views += len(ids)
+                seen_samples += samples
+                print(json.dumps(dict(epoch=epoch, ids=ids, seconds=samples / 16000)), file=log)
                 if step == args.max_steps:
                     break
-            if step == args.max_steps:
-                break
         metrics = evaluate(heads, dev, args.device, breakdown=False)["overall"]
         if "f0" in heads and metrics["voiced_frames"] == 0:
             raise ValueError("No voiced frames on dev, cannot select an F0 checkpoint")
@@ -125,7 +151,7 @@ def train(args):
     write_json(out / "run.json", dict(signature=signature, task=args.task,
                steps=step, frames_seen=seen_frames, frame_hours=seen_frames / 50 / 3600,
                distinct_recordings=len(train_set.paths), cached_views=train_set.index["count"],
-               views_seen=seen_views if args.max_steps is None else None,
+               views_seen=seen_views, hours_seen=seen_samples / 57600000, max_seconds=budget.max_seconds,
                excluded=sorted(train_set.paths | dev.paths), best=best))
 
 
@@ -182,7 +208,8 @@ def main(argv=None):
         elif name == "train":
             p.add_argument("--max-steps", type=positive, help="Override epoch budget")
             p.add_argument("--epochs", type=positive, default=10)
-            p.add_argument("--batch-frames", type=positive, default=2048)
+            p.add_argument("--batch-config", type=Path, default=DEFAULT)
+            p.add_argument("--batch-seconds", type=float)
             p.add_argument("--lr", type=float, default=0.001)
             p.add_argument("--seed", type=int, default=34)
         else:
