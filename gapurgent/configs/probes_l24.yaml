@@ -3,7 +3,7 @@ snr: [-5, 15]
 layer: 24
 learning_rate: 0.001
 tasks:
-  acoustic: {train: 61335, test: 1023, steps: 100000, hours: 100}
-  pr: {train: 28539, test: 2620, steps: 100000, eval_step: 1000}
-  sid: {train: 138361, test: 8251, steps: 200000, eval_step: 5000}
-  er: {train: 4446, test: 1085, steps: 30000, eval_step: 1000}
+  acoustic: {train: 307623, test: 1023, steps: 500000, hours: 500, eval_step: 5000}
+  pr: {train: 28539, test: 2620, steps: 500000, eval_step: 1000}
+  sid: {train: 138361, test: 8251, steps: 500000, eval_step: 5000}
+  er: {train: 4446, test: 1085, steps: 50000, eval_step: 1000}

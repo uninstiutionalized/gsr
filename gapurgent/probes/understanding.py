@@ -142,35 +142,38 @@ def run(model, task, args):
     opt = torch.optim.Adam(head.parameters(), lr=CONFIG['learning_rate'])
     budget = DurationBudget.load()
     steps = 2 if args.smoke else TASKS[task]["steps"]
-    plan = budget.plan(lengths, rng, steps)
-    write_json(out / "batches.json", [
-        dict(rows=batch, seconds=sum(lengths[i] for i in batch) / 16000)
-        for batch in plan])
-    for step, batch in enumerate(plan, 1):
-        z, y = zip(*(train[i] for i in batch))
-        opt.zero_grad(set_to_none=True)
-        if task == "pr":
-            logits = head(pad_sequence(z).float().to(device))
-            loss = F.ctc_loss(logits.log_softmax(-1), torch.tensor([i for r in y for i in r], device=device),
-                              torch.tensor(list(map(len, z))), torch.tensor(list(map(len, y))), zero_infinity=True)
-        else:
-            loss = F.cross_entropy(head(torch.stack(z).float().to(device)), torch.tensor(y, device=device))
-        if not torch.isfinite(loss):
-            raise FloatingPointError(f"{task} loss at {step}")
-        loss.backward()
-        opt.step()
-        if step == steps or step % TASKS[task]["eval_step"] == 0:
-            metrics = evaluate(head, test, device, task)
-            print(task, "test", step, metrics, flush=True)
-            with (out / "test_curve.jsonl").open("a") as log:
-                print(json.dumps(dict(step=step, **metrics)), file=log)
+    examples = seen = 0
+    with (out / "batches.jsonl").open("w") as batches:
+        for step, batch in enumerate(budget.iter_batches(lengths, rng, steps), 1):
+            examples += len(batch)
+            samples = sum(lengths[i] for i in batch)
+            seen += samples
+            seconds = samples / 16000
+            print(json.dumps(dict(rows=batch, seconds=seconds)), file=batches)
+            z, y = zip(*(train[i] for i in batch))
+            opt.zero_grad(set_to_none=True)
+            if task == "pr":
+                logits = head(pad_sequence(z).float().to(device))
+                loss = F.ctc_loss(logits.log_softmax(-1), torch.tensor([i for r in y for i in r], device=device),
+                                  torch.tensor(list(map(len, z))), torch.tensor(list(map(len, y))), zero_infinity=True)
+            else:
+                loss = F.cross_entropy(head(torch.stack(z).float().to(device)), torch.tensor(y, device=device))
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f"{task} loss at {step}")
+            loss.backward()
+            opt.step()
+            if step == steps or step % TASKS[task]["eval_step"] == 0:
+                metrics = evaluate(head, test, device, task)
+                print(task, "test", step, metrics, flush=True)
+                with (out / "test_curve.jsonl").open("a") as log:
+                    print(json.dumps(dict(step=step, **metrics)), file=log)
     torch.save(head.state_dict(), out / "last.pt")
     write_json(out / "results.json", dict(task=task, layer=24, encoder=str(args.encoder),
-               smoke=args.smoke, steps=steps, selection="last", sizes=dict(train=len(groups[0]), test=len(groups[1])),
+               smoke=args.smoke, steps=step, selection="last", sizes=dict(train=len(groups[0]), test=len(groups[1])),
                seed=args.seed, snr=args.snr, train_views=len(train),
-               examples_seen=sum(map(len, plan)), max_seconds=budget.max_seconds,
+               examples_seen=examples, max_seconds=budget.max_seconds,
                bucket_seconds=budget.bucket_seconds,
-               hours_seen=sum(lengths[i] for batch in plan for i in batch) / 16000 / 3600,
+               hours_seen=seen / 57600000,
                test=metrics))
 
 

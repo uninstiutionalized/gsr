@@ -9,16 +9,16 @@ bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quic
 
 ## 首轮预算（D14 quick）
 
-冻结 L24，关闭 PLC。每个编码器单独训练探针，Adam 学习率 0.001。配置见 configs/probes_l24.yaml。
+冻结 L24，关闭 PLC。每个编码器单独训练线性探针，Adam 学习率 0.001。配置见 configs/probes_l24.yaml。
 
-| 探针 | 训练来源 | 条数 | 约小时 | 更新步数 | 测试 |
-|---|---|---:|---:|---:|---|
-| F0 + Mel | URGENT train_simulation 的 spk1.scp | 61,335 | 100.00 | 合计 100,000 | URGENT non_blind 1,023 对 |
-| PR | LibriSpeech train-clean-100 | 28,539 | 约 100 | 100,000 | test-clean 2,620 条 |
-| SID | VoxCeleb1 split 1 全量 | 138,361 | 按划分 | 200,000 | split 3 共 8,251 条 |
-| ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 30,000 | Session 1 共 1,085 条 |
+| 探针 | 训练集 | 条数 | 约小时 | 更新步数 | 监测间隔（步） | 测试 |
+|---|---|---:|---:|---:|---:|---|
+| F0 + Mel | URGENT train_simulation 的 spk1.scp | 307,623 | 500.00 | 各 500,000 | 5,000 | URGENT non_blind 1,023 对 |
+| PR | LibriSpeech train-clean-100 | 28,539 | 100.59 | 500,000 | 1,000 | test-clean 2,620 条 |
+| SID | VoxCeleb1 split 1 全量 | 138,361 | 318.41 | 500,000 | 5,000 | split 3 共 8,251 条 |
+| ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 50,000 | 1,000 | Session 1 共 1,085 条 |
 
-PR、SID、ER 沿用 S3PRL 的单折训练规模和更新步数，分别每 1,000、5,000、1,000 步监测一次。保留本项目的线性头、学习率和时长组批，不复刻官方梯度累积或五折评测。声学任务按种子打乱 URGENT 清单，整句累加到 100 小时，两个头同步更新。每个编码器共 430,000 次更新。quick 为兼容保留的正式入口，短测请用 smoke。
+首轮用于观察收敛，按优化器更新次数停止，实际累计音频时长只用于记录。声学任务按种子打乱 URGENT 清单，整句累加到 500 小时，两个头同步更新。每个编码器共 1,550,000 次更新。各任务在指定间隔和最后一步写入 test_curve.jsonl，批次明细逐批写入 batches.jsonl。quick 为正式入口，短测用 smoke。
 
 训练时从原音频提取特征，在提取时在线调用 GAP URGENT 管线。种子 34，按 split、录音 ID 和 view=0 派生随机种子，SNR 在 −5 到 15 dB 内随机采样。每条只取一个退化版本，不预生成训练音频。后续更新复用特征，重跑同一配置时复现相同退化。五项统一读取 configs/d14_urgent_utterance.yaml。整句按 2 秒跨度分桶，桶内打乱，按未填充的音频总时长累加到最多 90 秒。下一条放不下就另开一批，单条超过 90 秒时独立成批，尾批保留。正式脚本忽略旧的 BATCH_SECONDS 和 BATCH_CONFIG 环境变量。
 

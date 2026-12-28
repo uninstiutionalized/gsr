@@ -126,6 +126,23 @@ def train(args):
     budget = DurationBudget.load(args.batch_config, args.batch_seconds)
     if args.fixed_budget and budget != DurationBudget.load():
         raise ValueError("Fixed L24 training requires the default duration budget")
+
+    def monitor_step(epoch, step):
+        metrics = evaluate(heads, monitor, args.device, breakdown=False)["overall"]
+        if "f0" in heads and metrics["voiced_frames"] == 0:
+            raise ValueError("No voiced frames in monitoring data")
+        row = json.dumps(dict(epoch=epoch, step=step, **metrics), allow_nan=False)
+        print(row, flush=True)
+        with (out / ("test_curve.jsonl" if monitor_test else "dev.jsonl")).open("a", encoding="utf-8") as fp:
+            print(row, file=fp)
+        if not monitor_test:
+            for k, m in heads.items():
+                score = metrics["mel_mae" if k == "mel" else "f0_loss"]
+                if k not in best or score < best[k]["score"]:
+                    best[k] = dict(epoch=epoch, step=step, score=score)
+                    torch.save(m.state_dict(), out / f"best_{k}.pt")
+            write_json(out / "best.json", best)
+
     step = seen_frames = seen_views = seen_samples = 0
     for epoch in range(1, (args.max_steps or args.epochs) + 1):
         batches = utterance_batches(train_set.parts(rng), budget, rng)
@@ -141,22 +158,12 @@ def train(args):
                 seen_views += len(ids)
                 seen_samples += samples
                 print(json.dumps(dict(epoch=epoch, ids=ids, seconds=samples / 16000)), file=log)
+                if args.fixed_budget and (step == args.max_steps or step % spec["eval_step"] == 0):
+                    monitor_step(epoch, step)
                 if step == args.max_steps:
                     break
-        metrics = evaluate(heads, monitor, args.device, breakdown=False)["overall"]
-        if "f0" in heads and metrics["voiced_frames"] == 0:
-            raise ValueError("No voiced frames in monitoring data")
-        row = json.dumps(dict(epoch=epoch, step=step, **metrics), allow_nan=False)
-        print(row, flush=True)
-        with (out / ("test_curve.jsonl" if monitor_test else "dev.jsonl")).open("a", encoding="utf-8") as fp:
-            print(row, file=fp)
-        if not monitor_test:
-            for k, m in heads.items():
-                score = metrics["mel_mae" if k == "mel" else "f0_loss"]
-                if k not in best or score < best[k]["score"]:
-                    best[k] = dict(epoch=epoch, step=step, score=score)
-                    torch.save(m.state_dict(), out / f"best_{k}.pt")
-            write_json(out / "best.json", best)
+        if not args.fixed_budget:
+            monitor_step(epoch, step)
         if step == args.max_steps:
             break
     if monitor_test:

@@ -77,6 +77,16 @@ class TestAcousticProbes(unittest.TestCase):
                 data.check(data.signature, "both", data.paths)
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 data.check(dict(data.signature, layer=1), "mel", set())
+            from unittest.mock import patch
+            spec = dict(train=1, test=1, steps=5, eval_step=2)
+            with patch.dict("probes.protocol.TASKS", acoustic=spec):
+                main(["train", "--device", "cpu", "--train", str(p / "train"),
+                      "--monitor-test", str(p / "test"), "--fixed-budget", "--out", str(p / "timed")])
+            timed = json.loads((p / "timed/run.json").read_text())
+            self.assertEqual(timed["steps"], 5)
+            self.assertAlmostEqual(timed["hours_seen"] * 3600, 5 * 8267 / 16000)
+            curve = (p / "timed/test_curve.jsonl").read_text().splitlines()
+            self.assertEqual([json.loads(row)["step"] for row in curve], [2, 4, 5])
             monitored = p / "monitor"
             main(["train", "--device", "cpu", "--train", str(p / "train"),
                   "--monitor-test", str(p / "test"), "--epochs", "2", "--out", str(monitored)])

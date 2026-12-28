@@ -56,10 +56,15 @@ class DurationBudget:
         rng.shuffle(plan)
         return plan
 
-    def plan(self, samples, rng, steps):
+    def iter_batches(self, samples, rng, steps):
         if not samples or steps <= 0:
             raise ValueError("Expected nonempty lengths and positive step count")
-        result = []
-        while len(result) < steps:
-            result.extend(self.batches(samples, rng)[:steps - len(result)])
-        return result
+        while steps:
+            for batch in self.batches(samples, rng):
+                yield batch
+                steps -= 1
+                if not steps:
+                    return
+
+    def plan(self, samples, rng, steps):
+        return list(self.iter_batches(samples, rng, steps))
