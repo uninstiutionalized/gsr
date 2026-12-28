@@ -33,16 +33,22 @@ def extract(args):
         from .protocol import TASKS, SEED, SNR
         args.gap_split, args.seed, args.snr = "train", SEED, SNR
         random.Random(SEED).shuffle(pairs)
-        pairs = pairs[:args.limit or TASKS["acoustic"]["train"]]
-    elif args.hours:
+        args.hours = TASKS["acoustic"]["hours"]
+        if args.limit:
+            pairs = pairs[:args.limit]
+            args.hours = None
+    if args.hours:
         lengths = read_scp(args.pairs / "speech_length.scp")
         rates = read_scp(args.pairs / "utt2fs")
-        random.Random(34).shuffle(pairs)
+        if not args.protocol_train:
+            random.Random(34).shuffle(pairs)
         seconds = 0
         for count, (uid, *_) in enumerate(pairs, 1):
             seconds += int(lengths[uid]) / int(rates[uid])
             if seconds >= args.hours * 3600:
                 break
+        if args.protocol_train and count != TASKS["acoustic"]["train"]:
+            raise ValueError("Unexpected URGENT sample count")
         pairs = pairs[:count]
     gap = None
     if args.gap_split:

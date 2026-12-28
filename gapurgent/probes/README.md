@@ -1,6 +1,6 @@
-# D14 五项 L24 快速评测
+# D14 五项 L24 评测
 
-在 gapurgent 下指定导出的权重、新输出目录和设备。smoke 仅检查链路，quick 是小预算评测。两种模式都冻结第 24 层输出，关闭 PLC。
+在 gapurgent 下指定导出的权重、新输出目录和设备。smoke 仅检查链路，quick 是正式评测。两种模式都冻结第 24 层输出，关闭 PLC。
 
 ```bash
 bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-smoke cpu smoke
@@ -13,10 +13,12 @@ bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quic
 
 | 探针 | 训练来源 | 条数 | 约小时 | 更新步数 | 测试 |
 |---|---|---:|---:|---:|---|
-| F0 + Mel | URGENT train_simulation 的 spk1.scp | 12,262 | 20.00 | 合计 2,500 | URGENT non_blind 1,023 对 |
-| PR | LibriSpeech train-clean-100 | 2,810 | 10.00 | 2,500 | test-clean 2,620 条 |
-| SID | VoxCeleb1 split 1，每人 10 条 | 12,510 | 28.04 | 3,500 | split 3 共 8,251 条 |
-| ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 1,500 | Session 1 共 1,085 条 |
+| F0 + Mel | URGENT train_simulation 的 spk1.scp | 61,335 | 100.00 | 合计 100,000 | URGENT non_blind 1,023 对 |
+| PR | LibriSpeech train-clean-100 | 28,539 | 约 100 | 100,000 | test-clean 2,620 条 |
+| SID | VoxCeleb1 split 1 全量 | 138,361 | 按划分 | 200,000 | split 3 共 8,251 条 |
+| ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 30,000 | Session 1 共 1,085 条 |
+
+PR、SID、ER 沿用 S3PRL 的单折训练规模和更新步数，分别每 1,000、5,000、1,000 步监测一次。保留本项目的线性头、学习率和时长组批，不复刻官方梯度累积或五折评测。声学任务按种子打乱 URGENT 清单，整句累加到 100 小时，两个头同步更新。每个编码器共 430,000 次更新。quick 为兼容保留的正式入口，短测请用 smoke。
 
 训练时从原音频提取特征，在提取时在线调用 GAP URGENT 管线。种子 34，按 split、录音 ID 和 view=0 派生随机种子，SNR 在 −5 到 15 dB 内随机采样。每条只取一个退化版本，不预生成训练音频。后续更新复用特征，重跑同一配置时复现相同退化。整句按 2 秒跨度分桶，每批原始总时长上限 64 秒，超长单条独立成批。
 

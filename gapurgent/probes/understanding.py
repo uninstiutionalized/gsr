@@ -8,7 +8,6 @@ from pathlib import Path
 
 import editdistance
 import numpy as np
-import soundfile as sf
 import torch
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
@@ -45,15 +44,10 @@ def records(task, smoke):
                     uid, *words = line.split()
                     rows.append((f.with_name(uid + ".flac"), words))
             rng.shuffle(rows)
-            seconds = 0
             for path, words in rows:
                 groups[i].append((path, [index[p] for w in words for p in lex[w]]))
                 if smoke and len(groups[i]) == 2:
                     break
-                if i == 0:
-                    seconds += sf.info(path).duration
-                    if seconds >= TASKS[task]['hours'] * 3600:
-                        break
     elif task == "sid":
         vox = ROOT / "VoxCeleb1"
         paths = {}
@@ -69,7 +63,7 @@ def records(task, smoke):
         for y, name in enumerate(labels):
             train, _, test = speakers[name]
             rng.shuffle(train)
-            for i, subset in enumerate((train[:TASKS[task]["per_speaker"]], test)):
+            for i, subset in enumerate((train, test)):
                 groups[i].extend((p, y) for p in subset)
     else:
         labels = ["ang", "hap", "neu", "sad"]
@@ -158,14 +152,14 @@ def run(model, task, args):
         if task == "pr":
             logits = head(pad_sequence(z).float().to(device))
             loss = F.ctc_loss(logits.log_softmax(-1), torch.tensor([i for r in y for i in r], device=device),
-                              torch.tensor(list(map(len, z))), torch.tensor(list(map(len, y))))
+                              torch.tensor(list(map(len, z))), torch.tensor(list(map(len, y))), zero_infinity=True)
         else:
             loss = F.cross_entropy(head(torch.stack(z).float().to(device)), torch.tensor(y, device=device))
         if not torch.isfinite(loss):
             raise FloatingPointError(f"{task} loss at {step}")
         loss.backward()
         opt.step()
-        if step == steps or step % 500 == 0:
+        if step == steps or step % TASKS[task]["eval_step"] == 0:
             metrics = evaluate(head, test, device, task)
             print(task, "test", step, metrics, flush=True)
             with (out / "test_curve.jsonl").open("a") as log:
