@@ -10,6 +10,16 @@ from probes.frozen_test import index
 
 
 class DurationTests(unittest.TestCase):
+    def test_probe_budget_boundaries(self):
+        budget = DurationBudget.load()
+        self.assertEqual((budget.max_seconds, budget.bucket_seconds), (90, 2))
+        cap = 90 * 16000
+        lengths = [40 * 16000, 50 * 16000, cap + 1]
+        batches = budget.batches(lengths, random.Random(34))
+        self.assertCountEqual(batches, [[0, 1], [2]])
+        lengths[1] += 1
+        self.assertCountEqual(budget.batches(lengths, random.Random(34)), [[0], [1], [2]])
+
     def test_duration_bounds_and_replay(self):
         budget = DurationBudget.load(seconds=10)
         lengths = [16000 * d for d in [4, 1, 10, 3, 27, 3, 5, 2, 1, 1, 3]]

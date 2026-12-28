@@ -16,7 +16,7 @@ from models.wavlm.feature_extractor_plc import WavLM_feat
 from .protocol import CONFIG, SNR, SEED, TASKS
 from .gap import GapView
 from .frozen_test import load_test
-from loaders.duration import DEFAULT, DurationBudget
+from loaders.duration import DurationBudget
 from .cache import write_json
 
 
@@ -140,7 +140,7 @@ def run(model, task, args):
     test, _ = encode(model, task, groups[1], "test_assets", out / "test.jsonl", args)
     head = torch.nn.Linear(model.cfg.encoder_embed_dim, len(labels)).to(device)
     opt = torch.optim.Adam(head.parameters(), lr=CONFIG['learning_rate'])
-    budget = DurationBudget.load(args.batch_config, args.batch_seconds)
+    budget = DurationBudget.load()
     steps = 2 if args.smoke else TASKS[task]["steps"]
     plan = budget.plan(lengths, rng, steps)
     write_json(out / "batches.json", [
@@ -169,6 +169,7 @@ def run(model, task, args):
                smoke=args.smoke, steps=steps, selection="last", sizes=dict(train=len(groups[0]), test=len(groups[1])),
                seed=args.seed, snr=args.snr, train_views=len(train),
                examples_seen=sum(map(len, plan)), max_seconds=budget.max_seconds,
+               bucket_seconds=budget.bucket_seconds,
                hours_seen=sum(lengths[i] for batch in plan for i in batch) / 16000 / 3600,
                test=metrics))
 
@@ -178,8 +179,6 @@ if __name__ == "__main__":
     parser.add_argument("encoder", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--device", default="cpu")
-    parser.add_argument("--batch-config", type=Path, default=DEFAULT)
-    parser.add_argument("--batch-seconds", type=float)
     parser.add_argument("--test-root", default="../data/probe_test")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--tasks", nargs="+", choices=["pr", "sid", "er"], default=["pr", "sid", "er"])

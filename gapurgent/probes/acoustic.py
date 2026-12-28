@@ -124,6 +124,8 @@ def train(args):
     write_json(out / "config.json", {k: v if not isinstance(v, Path) else str(v.resolve())
                                      for k, v in vars(args).items() if k != "func"})
     budget = DurationBudget.load(args.batch_config, args.batch_seconds)
+    if args.fixed_budget and budget != DurationBudget.load():
+        raise ValueError("Fixed L24 training requires the default duration budget")
     step = seen_frames = seen_views = seen_samples = 0
     for epoch in range(1, (args.max_steps or args.epochs) + 1):
         batches = utterance_batches(train_set.parts(rng), budget, rng)
@@ -166,6 +168,7 @@ def train(args):
                steps=step, frames_seen=seen_frames, frame_hours=seen_frames / 50 / 3600,
                distinct_recordings=len(train_set.paths), cached_views=train_set.index["count"],
                views_seen=seen_views, hours_seen=seen_samples / 57600000, max_seconds=budget.max_seconds,
+               bucket_seconds=budget.bucket_seconds,
                excluded=sorted(excluded), best=best))
 
 

@@ -3,7 +3,7 @@ pipeline: urgent
 wav_len: 0
 batching:
   mode: duration
-  max_seconds: 64
+  max_seconds: 90
   bucket_seconds: 2
   # Bounded sorting windows for on-disk acoustic feature shards.
   buffer_shards: 4
