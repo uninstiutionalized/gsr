@@ -1,3 +1,6 @@
 [submodule "s3prl"]
 	path = reference/s3prl
 	url = https://github.com/s3prl/s3prl.git
+[submodule "pase"]
+	path = reference/pase
+	url = https://github.com/cisco-open/pase.git

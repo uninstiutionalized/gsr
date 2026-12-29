@@ -28,3 +28,9 @@ bash setup_aux_d14.sh
 - [holitok_multi.yaml](configs/aux/holitok_multi.yaml) 使用 Whisper 和 ECAPA，另需 OpenAI Whisper 的 `../weights/whisper-large-v3.pt`。该对照不加载 Qwen。可用 `bash setup_aux_d14.sh configs/aux/holitok_multi.yaml` 核对。
 - [holitok_wave.yaml](configs/aux/holitok_wave.yaml) 仅增加波形生成和对抗训练，预训练权重只需 WavLM Large。
 - ASR、ER 的标签字段、缺标注行为、训练损失和断点兼容性见 [辅助训练说明](AUXILIARY.md)。导出给 SUPERB 的学生不包含训练用辅助模块。
+
+## StuPASE 下游评测
+
+运行 `python -m stu_eval.assets --download` 获取 [Cisco 固定版本](https://huggingface.co/cisco-ai/stupase/tree/539963f425ae201ac8c379b6480e3b182a4840ad) 的 DeWavLM-R.pt、CFM.pt、Vocoder_Mel-16k.pt 和 Microsoft DNSMOS 的 sig_bak_ovr.onnx。相对路径与独立运行方式见 [StuPASE 说明](stu_eval/README.md)。
+
+D14 完整评分还使用本地 [Whisper large-v3](https://github.com/openai/whisper) 的 `../weights/whisper-large-v3.pt` 和 [WeSpeaker](https://github.com/wenet-e2e/wespeaker) 的 `../weights/wespeaker_resnet34.ts`。后者接受 80 维 Kaldi fbank，输出说话人嵌入。候选编码器使用 `export_dewavlm.py` 的导出文件，路径错误或结构不匹配时停止评测。

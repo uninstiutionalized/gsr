@@ -1,0 +1,6 @@
+# Add to the GAP environment. Existing onnxruntime-gpu also provides the CPU provider.
+torchdiffeq==0.2.5
+x-transformers==2.31.2
+onnxruntime==1.23.2
+openai-whisper==20250625
+editdistance==0.8.1

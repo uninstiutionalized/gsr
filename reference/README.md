@@ -1,6 +1,8 @@
 # Reference versions
 
-Only S3PRL is required at runtime. Run git submodule update --init reference/s3prl. Other sources are optional for comparison.
+Use `git submodule update --init reference/s3prl reference/pase` from the GSR root. S3PRL provides the probe labels. StuPASE uses the pinned Cisco PASE source. Other sources are optional for comparison.
+
+- [Cisco PASE / StuPASE](https://github.com/cisco-open/pase/tree/45614efae73dc49bf36018d1ca6a9319b3050038/stupase) 45614efae73dc49bf36018d1ca6a9319b3050038 · [Interspeech 2026](https://doi.org/10.21437/Interspeech.2026-837)
 
 - [dream_transifusion](https://github.com/uninstiutionalized/dream_transifusion) 3a5b72519f5bf2291f4333e2545c96a6be768bd7
 - [dream_transifusion_a800](https://github.com/uninstiutionalized/dream_transifusion) ead5fdd1b0d18b34fa6379bc2b5ec189fbfa6452
