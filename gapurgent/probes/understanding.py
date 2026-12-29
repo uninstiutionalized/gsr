@@ -14,9 +14,11 @@ from torch.nn.utils.rnn import pad_sequence
 
 from loaders.duration import DurationBudget
 from .cache import FrameStore, write_json
-from .features import add_layer_option, feature_spec, features, layer_weights, load_encoder, make_head
+from .features import (add_layer_option, batch_features, extraction_info, feature_spec, features,
+                       layer_weights, load_encoder, make_head)
 from .frozen_test import load_test
 from .gap import GapView
+from .online import audio_samples, online_batches
 from .protocol import CONFIG, SNR, SEED, TASKS
 from .records import ROOT, records
 from .training import ProbeRun
@@ -29,7 +31,7 @@ def encode(model, task, rows, split, dest, args):
     data = FrameStore(dest.parent) if disk else []
     lengths = []
     with dest.open("w") as log:
-        for p, y in rows:
+        for i, (p, y) in enumerate(rows):
             uid = str(p.relative_to(ROOT))
             if split == "test_assets":
                 wave, meta = load_test(args, task, p, uid, y)
@@ -38,13 +40,36 @@ def encode(model, task, rows, split, dest, args):
                 x, _, meta = gap.render(p, uid, 0)
             if len(x) != meta["length"]:
                 raise ValueError(f"Unexpected crop: {uid}")
-            print(json.dumps(dict(meta, target=y)), file=log)
+            print(json.dumps(dict(meta, target=y, row=i, uid=uid)), file=log)
             lengths.append(len(x))
             z = features(model, x.to(args.device), pool=task != "pr").half().cpu()
             if not torch.isfinite(z).all():
                 raise ValueError(f"Non-finite features: {uid}")
             data.append((z, y))
     return data, lengths
+
+
+def training_batches(model, task, rows, dest, args, steps, budget):
+    """Only single-layer training materializes the complete feature set."""
+    rng = random.Random(SEED)
+    if args.layer != "weighted":
+        train, lengths = encode(model, task, rows, "train", dest, args)
+        for ids in budget.iter_batches(lengths, rng, steps):
+            yield ids, [train[i] for i in ids], sum(lengths[i] for i in ids)
+        return
+
+    sources = [(p, str(p.relative_to(ROOT)), audio_samples(p)) for p, _ in rows]
+    workers = args.workers if args.workers is not None else (0 if args.smoke else 4)
+    logged = set()
+    with dest.open("w") as log:
+        for ids, waves, metas in online_batches(sources, budget, rng, steps, workers):
+            for i, meta in zip(ids, metas):
+                if i not in logged:
+                    entry = dict(meta, row=i, uid=sources[i][1], target=rows[i][1])
+                    print(json.dumps(entry), file=log)
+                    logged.add(i)
+            features_now = batch_features(model, waves, pool=task != "pr")
+            yield ids, list(zip(features_now, (rows[i][1] for i in ids))), sum(map(len, waves))
 
 
 def predict(head, batch, device, task):
@@ -93,7 +118,6 @@ def evaluate(head, rows, device, task):
 
 def run(model, task, args):
     torch.manual_seed(SEED)
-    rng = random.Random(SEED)
     device = args.device
     out = args.out / task
     out.mkdir(parents=True)
@@ -106,18 +130,15 @@ def run(model, task, args):
     budget = DurationBudget.load()
     steps = 2 if args.smoke else TASKS[task]["steps"]
     with ExitStack() as stack:
-        def prepare(group, split, filename):
-            data, lengths = encode(model, task, group, split, out / filename, args)
-            if isinstance(data, FrameStore):
-                stack.callback(data.close)
-            return data, lengths
-
-        train, lengths = prepare(groups[0], "train", "train.jsonl")
-        test, _ = prepare(groups[1], "test_assets", "test.jsonl")
+        test, _ = encode(model, task, groups[1], "test_assets", out / "test.jsonl", args)
+        if isinstance(test, FrameStore):
+            stack.callback(test.close)
+        batches = training_batches(model, task, groups[0], out / "train.jsonl", args, steps, budget)
+        stack.callback(batches.close)
         with ProbeRun(out, {task: head}, CONFIG["learning_rate"], steps) as progress:
-            for ids in budget.iter_batches(lengths, rng, steps):
-                _, loss = predict(head, [train[i] for i in ids], device, task)
-                progress.update({"loss": loss}, sum(lengths[i] for i in ids), rows=ids)
+            for ids, batch, samples in batches:
+                _, loss = predict(head, batch, device, task)
+                progress.update({"loss": loss}, samples, rows=ids)
                 if progress.validation_due:
                     with progress.evaluating():
                         metrics = evaluate(head, test, device, task)
@@ -125,7 +146,8 @@ def run(model, task, args):
     torch.save(head.state_dict(), out / "last.pt")
     write_json(out / "results.json", dict(task=task, **spec, layer_weights=layer_weights({task: head}), encoder=str(args.encoder),
                smoke=args.smoke, steps=progress.step, selection="last", sizes=dict(train=len(groups[0]), test=len(groups[1])),
-               seed=args.seed, snr=args.snr, train_views=len(lengths),
+               seed=args.seed, snr=args.snr, train_views=len(groups[0]),
+               **extraction_info(args.layer == "weighted", device),
                examples_seen=progress.examples, max_seconds=budget.max_seconds,
                bucket_seconds=budget.bucket_seconds,
                hours_seen=progress.samples / 57600000,
@@ -140,6 +162,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--test-root", default="../data/probe_test")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--workers", type=int, help="Online audio workers (default 4, smoke 0)")
     parser.add_argument("--tasks", nargs="+", choices=["pr", "sid", "er"], default=["pr", "sid", "er"])
     parser.set_defaults(snr=SNR, seed=SEED)
     args = parser.parse_args()

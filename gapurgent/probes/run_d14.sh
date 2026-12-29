@@ -22,13 +22,15 @@ options=(--encoder "$weight" --device "$device" --task "${TASK:-both}")
 if [[ "${PLC:-0}" == 1 ]]; then options+=(--plc); fi
 train_opts=(--protocol-train --pairs splits/clean500.txt)
 epochs=1
+workers=${WORKERS:-4}
 case "$mode" in
-    smoke) options+=(--limit 2 --workers 0); train_steps=(--max-steps 2) ;;
-    quick) options+=(--workers "${WORKERS:-4}"); train_steps=(--fixed-budget) ;;
-    full) options+=(--workers "${WORKERS:-4}" --skip-invalid); epochs=${EPOCHS:-10}
+    smoke) workers=${WORKERS:-0}; options+=(--limit 2); train_steps=(--max-steps 2) ;;
+    quick) train_steps=(--fixed-budget) ;;
+    full) options+=(--skip-invalid); epochs=${EPOCHS:-10}
           train_opts=("${gap[@]}" --gap-split train --pairs "$root/data/train_simulation" --root "$root"); train_steps=() ;;
     *) echo "Expected smoke, quick or full" >&2; exit 2 ;;
 esac
+options+=(--workers "$workers")
 test -r "$weight"
 for scp in wav.scp spk1.scp; do
     test -r "$test_root/data/non_blind/$scp" || { echo "Missing test $scp" >&2; exit 1; }
@@ -44,5 +46,5 @@ for opt in "${options[@]}"; do
 done
 probe extract "${test_options[@]}" --pairs "$test_root/data/non_blind" --root "$test_root" --out "$out/test"
 probe train "${train_steps[@]}" --train "$out/train" --monitor-test "$out/test" --task "${TASK:-both}" --epochs "$epochs" \
-    --device "$device" --out "$out/run"
+    --device "$device" --workers "$workers" --out "$out/run"
 mv "$out/run/results.json" "$out/results.json"

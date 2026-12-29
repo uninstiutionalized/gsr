@@ -1,4 +1,4 @@
-"""Extract encodings once per split and checkpoint, in bounded CPU shards."""
+"""Prepare acoustic labels and optional frozen features in bounded shards."""
 import hashlib
 import json
 import random
@@ -58,12 +58,15 @@ def extract(args):
         gap = GapView(args.gap_split, args.snr, args.seed)
     loader = DataLoader(Pairs(pairs, args.task, args.skip_invalid, gap),
                         batch_size=None, num_workers=args.workers)
-    model = load_encoder(args.encoder, args.layer, args.device)
+    online = args.gap_split == "train" and args.layer == "weighted"
+    if online and args.plc:
+        raise ValueError("Weighted online training requires PLC disabled")
+    model = load_encoder(args.encoder, args.layer, "cpu" if online else args.device)
     signature = dict(version=2, encoder_sha256=digest(args.encoder), plc=args.plc,
                      **feature_spec(model))
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
-    files, segments, buffers, samples = [], [], {}, []
+    files, segments, buffers, samples, sources = [], [], {}, [], []
     frames = 0
     clean_paths = set()
     skipped = 0
@@ -71,26 +74,33 @@ def extract(args):
     def flush():
         part = f"part-{len(files):06d}.pt"
         tensors = {k: torch.cat(v) for k, v in buffers.items()}
+        if online:
+            tensors["sources"] = sources
         torch.save(dict(segments=segments, samples=samples, **tensors), out / part)
         files.append(part)
 
-    for i, (uid, group, noisy, targets) in enumerate(tqdm(loader, desc="Extract")):
+    for i, (uid, group, noisy, targets) in enumerate(tqdm(loader, desc="Targets" if online else "Extract")):
         if noisy is None:
             with (out / "skipped.jsonl").open("a", encoding="utf-8") as fp:
                 print(json.dumps(dict(id=uid, reason=group)), file=fp)
             skipped += 1
             continue
+        clean_path = str(pairs[i][2])
+        clean_paths.add(clean_path)
+        length = 1 + (len(noisy) - WINDOW) // HOP
+        samples.append(len(noisy))
+        if online:
+            # Keep the source and actual seed (including any retry), never WavLM states.
+            sources.append((clean_path, group["seed"]))
+            targets.pop("input_mae", None)
+        else:
+            z = features(model, noisy.to(args.device), mask=args.plc)
+            targets["z"] = z[:length].half().cpu()
         if gap is not None:
             with (out / "degradations.jsonl").open("a", encoding="utf-8") as log:
                 print(json.dumps(group), file=log)
             group = "gap"
-        clean_paths.add(str(pairs[i][2]))
-        # Never feed the reference to the encoder. Process one complete utterance
-        # at a time to avoid both attention and layer norm over batch padding.
-        z = features(model, noisy.to(args.device), mask=args.plc).half().cpu()
-        length = 1 + (len(noisy) - WINDOW) // HOP
-        samples.append(len(noisy))
-        for key, value in dict(z=z[:length], **targets).items():
+        for key, value in targets.items():
             if len(value) != length or not torch.isfinite(value).all():
                 raise ValueError(f"{uid}: unexpected length or non-finite {key}")
             buffers.setdefault(key, []).append(value)
@@ -98,7 +108,7 @@ def extract(args):
         frames += length
         if frames >= 32000:
             flush()
-            segments, buffers, frames, samples = [], {}, 0, []
+            segments, buffers, frames, samples, sources = [], {}, 0, [], []
     if frames:
         flush()
     if not files:
@@ -107,7 +117,7 @@ def extract(args):
     # Write the index last so an interrupted cache is never used as a full split.
     write_json(out / "index.json", dict(signature=signature, files=files, task=args.task,
                encoder=str(args.encoder.resolve()), source=str(args.pairs.resolve()),
-               gap_split=args.gap_split,
+               gap_split=args.gap_split, targets_only=online,
                snr=args.snr if gap is not None else None,
                seed=args.seed if gap is not None else None,
                unique_paths=len(clean_paths), clean_paths=sorted(clean_paths), count=len(pairs)-skipped, skipped=skipped))
@@ -147,7 +157,13 @@ class Cache:
         self.signature.setdefault("feature_norm", "utterance")
         self.paths = set(self.index["clean_paths"])
 
-    def check(self, signature, task, excluded):
+    @property
+    def targets_only(self):
+        return self.index.get("targets_only", False)
+
+    def check(self, signature, task, excluded, *, training=False):
+        if self.targets_only and not training:
+            raise ValueError("Training targets do not contain evaluation features")
         if self.signature != {"feature_norm": "utterance", **signature}:
             raise ValueError("Cache mismatch: check encoder, layer, normalization, PLC option and format")
         if self.index["task"] not in ("both", task):
@@ -160,4 +176,5 @@ class Cache:
         if rng is not None:
             rng.shuffle(files)
         for name in files:
-            yield torch.load(self.root / name, map_location="cpu", weights_only=True)
+            yield torch.load(self.root / name, map_location="cpu", weights_only=True,
+                             mmap=self.targets_only)

@@ -11,7 +11,8 @@ from torch.nn import functional as F
 
 from loaders.duration import DEFAULT, DurationBudget
 from .cache import Cache, extract, write_json
-from .features import add_layer_option, layer_weights, make_head
+from .features import add_layer_option, extraction_info, layer_weights, make_head
+from .online import AcousticViews
 from .training import ProbeRun
 
 
@@ -113,8 +114,10 @@ def train(args):
     signature = train_set.signature
     if signature.get("version") != 2:
         raise ValueError("Re-extract full utterances with sample counts before training")
-    train_set.check(signature, args.task, set())
+    train_set.check(signature, args.task, set(), training=True)
     monitor.check(signature, args.task, train_set.paths)
+    online = AcousticViews(train_set, args.device) if train_set.targets_only else None
+    mode = extraction_info(online is not None, args.device)
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     heads = {name: head(name, signature).to(args.device) for name in tasks(args.task)}
@@ -139,7 +142,7 @@ def train(args):
         values["loss"] = sum(values[f"{name}_loss"] for name in heads)
         progress.record(values, "test" if monitor_test else "dev", epoch=epoch)
         if monitor_test and final:
-            report.update(signature=signature, selection="last", best={}, data=str(args.monitor_test.resolve()),
+            report.update(**mode, signature=signature, selection="last", best={}, data=str(args.monitor_test.resolve()),
                           utterances=monitor.index["count"], skipped=monitor.index["skipped"])
             write_json(out / "results.json", report)
         elif not monitor_test:
@@ -153,7 +156,9 @@ def train(args):
     seen_frames = 0
     with ProbeRun(out, heads, args.lr, args.max_steps) as progress:
         for epoch in range(1, (args.max_steps or args.epochs) + 1):
-            for data, ids, samples in utterance_batches(train_set.parts(rng), budget, rng):
+            batches = (online.batches(budget, rng, args.workers) if online else
+                       utterance_batches(train_set.parts(rng), budget, rng))
+            for data, ids, samples in batches:
                 z = data["z"].to(args.device, dtype=torch.float32)
                 losses = {f"{k}_loss": loss(k, m(z), data[k].to(args.device))
                           for k, m in heads.items()}
@@ -171,10 +176,10 @@ def train(args):
         for k, m in heads.items():
             torch.save(m.state_dict(), out / f"last_{k}.pt")
     excluded = train_set.paths if monitor_test else train_set.paths | monitor.paths
-    write_json(out / "run.json", dict(signature=signature, task=args.task,
+    write_json(out / "run.json", dict(**mode, signature=signature, task=args.task,
                selection="last" if monitor_test else "dev",
                steps=progress.step, frames_seen=seen_frames, frame_hours=seen_frames / 50 / 3600,
-               distinct_recordings=len(train_set.paths), cached_views=train_set.index["count"],
+               distinct_recordings=len(train_set.paths), cached_views=0 if online else train_set.index["count"],
                views_seen=progress.examples, hours_seen=progress.samples / 57600000, max_seconds=budget.max_seconds,
                bucket_seconds=budget.bucket_seconds,
                excluded=sorted(excluded), best=best))
@@ -192,6 +197,7 @@ def test(args):
                                          weights_only=True))
         models[name] = model.to(args.device).eval()
     report = evaluate(models, cache, args.device)
+    report.update({key: run[key] for key in ("train_extraction", "train_encoder_dtype") if key in run})
     report.update(signature=run["signature"], selection=run.get("selection", "dev"), best=run["best"], data=str(args.data.resolve()),
                   utterances=cache.index["count"], skipped=cache.index["skipped"])
     print(json.dumps(report, indent=2, allow_nan=False))
@@ -233,6 +239,7 @@ def main(argv=None):
             p.add_argument("--hours", type=positive, help="Seeded URGENT subset using speech_length.scp")
             p.add_argument("--limit", type=positive, help="First N pairs for a smoke run")
         elif name == "train":
+            p.add_argument("--workers", type=int, default=4, help="Online GAP audio workers")
             monitor = p.add_mutually_exclusive_group(required=True)
             monitor.add_argument("--monitor-test", type=Path, help="Log test; always use last update")
             monitor.add_argument("--dev", type=Path, help="Legacy separate development-set selection")

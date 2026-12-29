@@ -19,6 +19,7 @@ if [[ "$gpu" != cpu ]]; then
     export CUDA_VISIBLE_DEVICES="$gpu"
     args+=(--device cuda:0)
 fi
+if [[ -n "${WORKERS:-}" ]]; then args+=(--workers "$WORKERS"); fi
 test -r "$weight"
 mkdir "$out"
 PLC=0 TASK=both bash probes/run_d14.sh "$weight" "$out/acoustic" "$gpu" "$mode"

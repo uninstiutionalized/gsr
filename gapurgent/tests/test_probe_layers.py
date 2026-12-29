@@ -57,6 +57,42 @@ class ProbeLayers(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 mixed.check(single.signature, "both", set())
 
+    def test_online_targets_and_fixed_view(self):
+        from probes.features import batch_features
+        # A short tail gives WavLM one more padded frame than complete targets.
+        samples = 8041
+        wave = torch.sin(torch.arange(samples) * (2 * torch.pi * 200 / 16000))
+        train, run = self.root / "targets", self.root / "online"
+        test = self.extract("weighted", "test")
+
+        def view(path, uid, index):
+            self.assertEqual((path.name, uid, index), ("train.wav", "train", 0))
+            return wave * .5, wave, dict(seed=53, length=samples, view=index)
+
+        with patch("probes.gap.GapView.render", side_effect=view) as render:
+            with patch("probes.cache.features", side_effect=AssertionError("cached train states")):
+                main(["extract", "--layer", "weighted", "--encoder", str(self.root / "tiny.pt"),
+                      "--device", "cpu", "--pairs", str(self.root / "train.tsv"),
+                      "--gap-split", "train", "--out", str(train)])
+            labels = Cache(train)
+            self.assertTrue(labels.targets_only)
+            part = next(labels.parts())
+            self.assertNotIn("z", part)
+            self.assertEqual(len(part["mel"]), 24)
+            with self.assertRaisesRegex(ValueError, "evaluation features"):
+                labels.check(labels.signature, "both", set())
+            with patch("probes.online.batch_features", wraps=batch_features) as online:
+                main(["train", "--train", str(train), "--monitor-test", str(test.root),
+                      "--workers", "0", "--device", "cpu", "--max-steps", "3", "--out", str(run)])
+                self.assertEqual(online.call_count, 3)
+            self.assertEqual(render.call_count, 4)
+        stats = json.loads((run / "run.json").read_text())
+        self.assertEqual(stats["train_extraction"], "online")
+        self.assertEqual(stats["cached_views"], 0)
+        self.assertEqual(stats["frames_seen"], 3 * 24)
+        self.assertEqual(stats["train_encoder_dtype"], "fp32")
+        self.assertEqual(len((run / "test_curve.jsonl").read_text().splitlines()), 3)
+
     def test_learned_weights_survive_reload(self):
         train, test = self.extract("weighted"), self.extract("weighted", "test")
         run = self.root / "run"
@@ -115,6 +151,42 @@ class ProbeLayers(unittest.TestCase):
         torch.testing.assert_close(frames[1][0], z[6:].half())
         torch.testing.assert_close(frames[0][0], z[:6].half())
         self.assertEqual(len(list(frames)), 2)
+
+    def test_batched_features(self):
+        from probes.features import batch_features, encoder_precision, feature_spec
+
+        ckpt = self.root / "tiny.pt"
+        waves = [torch.randn(n) for n in (8080, 400, 6439, 8082, 7501)]
+        # Exercise default (temporal group norm) and WavLM-Large (layer norm).
+        for mode in ("default", "layer_norm"):
+            if mode == "layer_norm":
+                cfg = WavLMConfig(torch.load(ckpt, weights_only=True)["cfg"])
+                cfg.extractor_mode = mode
+                cfg.layer_norm_first = True
+                cfg.relative_position_embedding = True
+                cfg.gru_rel_pos = True
+                torch.save({"cfg": vars(cfg), "model": WavLM(cfg).state_dict()}, ckpt)
+            model = load_encoder(ckpt, "weighted", "cpu")
+            self.assertEqual(encoder_precision("cpu"), "fp32")
+            expected = [features(model, w) for w in waves]
+            sizes = []
+            hook = model.wavlm.encoder.register_forward_pre_hook(
+                lambda _, args: sizes.append(len(args[0])))
+            try:
+                actual = batch_features(model, waves)
+            finally:
+                hook.remove()
+            self.assertGreater(max(sizes), 1)
+            self.assertIn(1, sizes)
+            pooled = batch_features(model, waves, pool=True)
+            self.assertEqual(len(actual), len(waves))
+            for ref, z, summary in zip(expected, actual, pooled):
+                torch.testing.assert_close(z, ref, atol=1e-5, rtol=1e-5)
+                torch.testing.assert_close(summary, ref.mean(0), atol=1e-5, rtol=1e-5)
+            head = make_head(feature_spec(model), 4)
+            head(torch.cat(actual)).square().mean().backward()
+            self.assertGreater(head.logits.grad.abs().sum(), 0)
+            self.assertFalse(any(p.grad is not None for p in model.parameters()))
 
     def test_layer_priority(self):
         with patch.dict(os.environ, LAYER="weighted"):
