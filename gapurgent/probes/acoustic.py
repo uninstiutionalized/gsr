@@ -8,18 +8,18 @@ from pathlib import Path
 import random
 
 import torch
-from torch import nn
 from torch.nn import functional as F
 
 from .cache import Cache, extract, write_json
+from .features import add_layer_option, layer_weights, make_head
 
 
 def tasks(name):
     return ("f0", "mel") if name == "both" else (name,)
 
 
-def head(name, dim):
-    return nn.Linear(dim, 2 if name == "f0" else 80)
+def head(name, spec):
+    return make_head(spec, 2 if name == "f0" else 80)
 
 
 def loss(name, pred, target):
@@ -76,7 +76,7 @@ def evaluate(models, cache, device, breakdown=True):
                 add_metrics(groups[group], {k: v[sl] for k, v in pred.items()},
                             {k: v[sl] for k, v in data.items()})
                 start += length
-    return {"overall": summarize(total), "by_condition": {k: summarize(v) for k, v in groups.items()}}
+    return {"layer_weights": layer_weights(models), "overall": summarize(total), "by_condition": {k: summarize(v) for k, v in groups.items()}}
 
 
 def utterance_batches(parts, budget, rng):
@@ -116,7 +116,7 @@ def train(args):
     monitor.check(signature, args.task, train_set.paths)
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
-    heads = {name: head(name, signature["dim"]).to(args.device) for name in tasks(args.task)}
+    heads = {name: head(name, signature).to(args.device) for name in tasks(args.task)}
     opt = torch.optim.Adam([p for m in heads.values() for p in m.parameters()], lr=args.lr)
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
@@ -125,7 +125,7 @@ def train(args):
                                      for k, v in vars(args).items() if k != "func"})
     budget = DurationBudget.load(args.batch_config, args.batch_seconds)
     if args.fixed_budget and budget != DurationBudget.load():
-        raise ValueError("Fixed L24 training requires the default duration budget")
+        raise ValueError("Fixed-budget training requires the default duration budget")
 
     def monitor_step(epoch, step):
         report = evaluate(heads, monitor, args.device, breakdown=monitor_test)
@@ -190,7 +190,7 @@ def test(args):
     models = {}
     prefix = "last" if run.get("selection") == "last" else "best"
     for name in tasks(run["task"]):
-        model = head(name, run["signature"]["dim"])
+        model = head(name, run["signature"])
         model.load_state_dict(torch.load(args.run / f"{prefix}_{name}.pt", map_location="cpu",
                                          weights_only=True))
         models[name] = model.to(args.device).eval()
@@ -224,7 +224,7 @@ def main(argv=None):
             p.add_argument("--task", choices=("f0", "mel", "both"), default="both")
         if name == "extract":
             p.add_argument("--root", type=Path, help="Base for relative paths in SCP or TSV")
-            p.add_argument("--layer", type=positive, default=24)
+            add_layer_option(p)
             p.add_argument("--plc", action="store_true", help="Use GAP packet loss masking")
             p.add_argument("--skip-invalid", action="store_true",
                            help="Log silent, mismatched or unreadable pairs to skipped.jsonl")

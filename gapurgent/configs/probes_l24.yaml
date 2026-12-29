@@ -1,5 +1,6 @@
 seed: 34
 snr: [-5, 15]
+# 0 = input to the first Transformer block, 1..N = block output, weighted = learned mix of 0..N
 layer: 24
 learning_rate: 0.001
 tasks:

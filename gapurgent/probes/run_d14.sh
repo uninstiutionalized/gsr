@@ -18,7 +18,7 @@ fi
 base=${DATASETS:-/hpc_stor03/sjtu_home/yiwei.guo/datasets}
 root=${URGENT_TRAIN:-$base/urgent26_track1_universal_se/urgent26_track2_se_dataset}
 test_root=${URGENT_TEST:-$base/urgent2026_test/track1/nonblind_with_label}
-options=(--encoder "$weight" --layer "${LAYER:-24}" --device "$device" --task "${TASK:-both}")
+options=(--encoder "$weight" --device "$device" --task "${TASK:-both}")
 if [[ "${PLC:-0}" == 1 ]]; then options+=(--plc); fi
 train_opts=(--protocol-train --pairs splits/clean500.txt)
 epochs=1

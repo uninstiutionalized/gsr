@@ -1,8 +1,9 @@
-"""Small noisy L24 probes using the existing SUPERB labels and GAP mixer."""
+"""Frozen noisy speech probes using the existing SUPERB labels and GAP mixer."""
 import argparse
 import json
 import os
 import random
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import torch
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
-from models.wavlm.feature_extractor_plc import WavLM_feat
+from .features import add_layer_option, feature_spec, features, layer_weights, load_encoder, make_head
 from .protocol import CONFIG, SNR, SEED, TASKS
 from .gap import GapView
 from .frozen_test import load_test
@@ -84,10 +85,37 @@ def records(task, smoke):
     return labels, groups
 
 
+class FrameStore:
+    """Packed FP16 frames for weighted PR. Only the current batch lives in RAM."""
+
+    def __init__(self, directory):
+        self.file = tempfile.TemporaryFile(dir=directory)
+        self.index = []
+
+    def append(self, row):
+        z, target = row
+        self.index.append((self.file.tell(), z.shape, target))
+        z.numpy().tofile(self.file)
+
+    def __len__(self):
+        return len(self.index)
+
+    def __getitem__(self, i):
+        offset, shape, target = self.index[i]
+        self.file.seek(offset)
+        x = np.fromfile(self.file, dtype=np.float16, count=shape.numel())
+        return torch.from_numpy(x).view(shape), target
+
+    def close(self):
+        self.file.close()
+
+
 @torch.no_grad()
 def encode(model, task, rows, split, dest, args):
     gap = GapView("train", SNR, SEED) if split == "train" else None
-    data, lengths = [], []
+    disk = task == "pr" and args.layer == "weighted"
+    data = FrameStore(dest.parent) if disk else []
+    lengths = []
     with dest.open("w") as log:
         for p, y in rows:
             uid = str(p.relative_to(ROOT))
@@ -100,10 +128,10 @@ def encode(model, task, rows, split, dest, args):
                 raise ValueError(f"Unexpected crop: {uid}")
             print(json.dumps(dict(meta, target=y)), file=log)
             lengths.append(len(x))
-            z = model(x[None].to(args.device), mask=False)[0]
-            if task != "pr":
-                z = z.mean(0)
-            data.append((z.cpu().half(), y))
+            z = features(model, x.to(args.device), pool=task != "pr").half().cpu()
+            if not torch.isfinite(z).all():
+                raise ValueError(f"Non-finite features: {uid}")
+            data.append((z, y))
     return data, lengths
 
 
@@ -137,7 +165,8 @@ def run(model, task, args):
         raise ValueError(f"Unexpected {task} split size")
     write_json(out / "labels.json", labels)
     train, lengths = encode(model, task, groups[0], "train", out / "train.jsonl", args)
-    head = torch.nn.Linear(model.cfg.encoder_embed_dim, len(labels)).to(device)
+    spec = feature_spec(model)
+    head = make_head(spec, len(labels)).to(device)
     opt = torch.optim.Adam(head.parameters(), lr=CONFIG['learning_rate'])
     budget = DurationBudget.load()
     steps = 2 if args.smoke else TASKS[task]["steps"]
@@ -152,7 +181,9 @@ def run(model, task, args):
             z, y = zip(*(train[i] for i in batch))
             opt.zero_grad(set_to_none=True)
             if task == "pr":
-                logits = head(pad_sequence(z).float().to(device))
+                # Mix before padding to avoid expanding 25 layers to the longest item.
+                flat = head(torch.cat(z).to(device, dtype=torch.float32))
+                logits = pad_sequence(flat.split([len(x) for x in z]))
                 loss = F.ctc_loss(logits.log_softmax(-1), torch.tensor([i for r in y for i in r], device=device),
                                   torch.tensor(list(map(len, z))), torch.tensor(list(map(len, y))), zero_infinity=True)
             else:
@@ -161,13 +192,18 @@ def run(model, task, args):
                 raise FloatingPointError(f"{task} loss at {step}")
             loss.backward()
             opt.step()
+    if isinstance(train, FrameStore):
+        train.close()
+    del train
     torch.save(head.state_dict(), out / "last.pt")
     test, _ = encode(model, task, groups[1], "test_assets", out / "test.jsonl", args)
     metrics = evaluate(head, test, device, task)
+    if isinstance(test, FrameStore):
+        test.close()
     print(task, "test", step, metrics, flush=True)
-    write_json(out / "results.json", dict(task=task, layer=24, encoder=str(args.encoder),
+    write_json(out / "results.json", dict(task=task, **spec, layer_weights=layer_weights({task: head}), encoder=str(args.encoder),
                smoke=args.smoke, steps=step, selection="last", sizes=dict(train=len(groups[0]), test=len(groups[1])),
-               seed=args.seed, snr=args.snr, train_views=len(train),
+               seed=args.seed, snr=args.snr, train_views=len(lengths),
                examples_seen=examples, max_seconds=budget.max_seconds,
                bucket_seconds=budget.bucket_seconds,
                hours_seen=seen / 57600000,
@@ -178,12 +214,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("encoder", type=Path)
     parser.add_argument("out", type=Path)
+    add_layer_option(parser)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--test-root", default="../data/probe_test")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--tasks", nargs="+", choices=["pr", "sid", "er"], default=["pr", "sid", "er"])
     parser.set_defaults(snr=SNR, seed=SEED)
     args = parser.parse_args()
-    model = WavLM_feat(args.encoder, output_layer=24, frozen=True).eval().to(args.device)
+    model = load_encoder(args.encoder, args.layer, args.device)
     for task in args.tasks:
         run(model, task, args)

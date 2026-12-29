@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the five frozen L24 probes. No training jobs are submitted.
+# Run the five frozen encoder probes. No training jobs are submitted.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source ../gap-env/bin/activate
@@ -21,5 +21,5 @@ if [[ "$gpu" != cpu ]]; then
 fi
 test -r "$weight"
 mkdir "$out"
-LAYER=24 PLC=0 TASK=both bash probes/run_d14.sh "$weight" "$out/acoustic" "$gpu" "$mode"
+PLC=0 TASK=both bash probes/run_d14.sh "$weight" "$out/acoustic" "$gpu" "$mode"
 python -u -m probes.understanding "$weight" "$out" "${args[@]}"

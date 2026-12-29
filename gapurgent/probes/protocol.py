@@ -1,4 +1,4 @@
-"""Fixed L24 probe inputs and optimization budgets on D14."""
+"""Fixed probe inputs and optimization budgets on D14."""
 from pathlib import Path
 
 import yaml

@@ -1,15 +1,32 @@
-# D14 五项 L24 评测
+# D14 五项语音表征评测
 
-在 gapurgent 下指定导出的权重、新输出目录和设备。smoke 仅检查链路，quick 是正式评测。两种模式都冻结第 24 层输出，关闭 PLC。
+在 gapurgent 下指定导出的权重、新输出目录和设备。smoke 仅检查链路，quick 是正式评测。两种模式都冻结编码器，关闭 PLC，默认读取 L24。
 
 ```bash
 bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-smoke cpu smoke
 bash probes/five_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/omni-quick 0 quick
 ```
 
+## 选择探针输入
+
+统一入口读取 [配置中的 layer](../configs/probes_l24.yaml)。环境变量 `LAYER` 可覆盖配置。单独运行 `probes.acoustic extract` 或 `probes.understanding` 时，命令行 `--layer` 优先级最高。每次运行使用新的输出目录。
+
+```bash
+weight=../weights/gap/DeWavLM-Omni.pt
+LAYER=12 bash probes/five_d14.sh "$weight" ../runs/omni-l12 cpu smoke
+LAYER=weighted bash probes/five_d14.sh "$weight" ../runs/omni-weighted cpu smoke
+```
+
+- 整数 0 表示第一个 Transformer 块的输入，1 到 N 表示对应块输出。N 由检查点决定，WavLM-Large 为 24。
+- `weighted` 采用 [S3PRL Featurizer](https://github.com/s3prl/s3prl/blob/ec8064b5889f81ca460fbe2c094ce576a6f120b7/s3prl/upstream/interfaces.py#L217-L248) 的标量加权方式。每项任务独立学习 N+1 个标量，全部从 0 开始，经 softmax 后沿层维求加权和。初始各层等权。F0 与 Mel 共用编码器输出，各自学习层权重和线性头。SID、ER 先逐层做时间平均，与先混合再平均等价。PR、F0、Mel 保留逐帧特征。
+- 两种模式都读取 GSR WavLM 的原始 `layer_reps`，不额外做逐帧或整句归一化。编码器内部计算与主训练保持原样。旧版单层缓存做过整句归一化，进行新对比时需要重新提取。训练缓存和测试缓存的模式、层号及归一化必须一致。
+- 加权模式的 `results.json` 中，`layer_weights` 按任务列出 L0 到 LN 的最终权重。探针检查点保留原始 logits。各层的数值尺度可能不同，不能仅凭权重判断重要性。
+
+**容量估算**　WavLM-Large 的全层 FP16 特征约为单层的 25 倍。500 小时声学训练特征约占 4.6 TB，PR 训练期间另需约 0.93 TB 临时空间。PR 将加权模式的逐帧特征按录音写入输出目录所在磁盘，按批读取，训练结束释放临时文件。正式运行前核对磁盘配额。
+
 ## 首轮预算（D14 quick）
 
-冻结 L24，关闭 PLC。每个编码器单独训练线性探针，Adam 学习率 0.001。配置见 configs/probes_l24.yaml。
+每个编码器单独训练探针，Adam 学习率 0.001。配置见 configs/probes_l24.yaml。
 
 | 探针 | 训练集 | 条数 | 约小时 | 更新步数 | 测试 |
 |---|---|---:|---:|---:|---|
@@ -39,7 +56,7 @@ python splits/clean500.py --root "$PROBE_CLEAN_ROOT" --output clean500.paths
 
 # 冻结 WavLM / DeWavLM 的 F0 与 Mel 线性探针
 
-训练和测试都把退化语音送进冻结、处于 eval 模式的编码器。干净参考用于生成退化和计算监督目标。默认读第 24 个 Transformer 层，不做混层，不使用训练时的辅助头。两个线性探针共享一次特征提取，各自保存最后一步。
+训练和测试都把退化语音送进冻结、处于 eval 模式的编码器。干净参考用于生成退化和计算监督目标。取层方式和五项入口相同，不使用蒸馏阶段的辅助头。两个线性探针共享一次特征提取，各自保存最后一步。
 
 ## D14 直接运行
 

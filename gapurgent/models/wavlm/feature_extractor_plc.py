@@ -58,7 +58,8 @@ class WavLM_feat(nn.Module):
         sr=None,
         mask=True,
         mask_indices=None,
-        return_mask_indices=False
+        return_mask_indices=False,
+        normalize_output=True,
     ):
         """wav: (B, 1, L)"""
         if wav.ndim == 3:
@@ -78,15 +79,16 @@ class WavLM_feat(nn.Module):
         res = self.wavlm.extract_features(wav, output_layer=L, mask=mask, mask_indices=mask_indices)[0]
         layer_reps = res["layer_reps"]
 
+        def select(index):
+            feat = layer_reps[index]
+            if normalize_output:
+                return nn.functional.layer_norm(feat, feat.shape[1:], eps=1e-6)
+            return feat
+
         if isinstance(self.output_layer, int) or len(self.output_layer) == 1:
-            feat = layer_reps[L]
-            feat = torch.nn.functional.layer_norm(feat, feat.shape[1:], eps=1e-6)
+            feat = select(L)
         else:
-            feat = []
-            for i in range(len(self.output_layer)):
-                feat_i = layer_reps[self.output_layer[i]]
-                feat_i = torch.nn.functional.layer_norm(feat_i, feat_i.shape[1:], eps=1e-6)
-                feat.append(feat_i)
+            feat = [select(index) for index in self.output_layer]
 
         if not return_mask_indices:
             return feat

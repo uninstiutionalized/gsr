@@ -9,7 +9,7 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from models.wavlm.feature_extractor_plc import WavLM_feat
+from .features import feature_spec, features, load_encoder
 from .pairs import Pairs, HOP, WINDOW, read_pairs
 
 
@@ -57,11 +57,9 @@ def extract(args):
         gap = GapView(args.gap_split, args.snr, args.seed)
     loader = DataLoader(Pairs(pairs, args.task, args.skip_invalid, gap),
                         batch_size=None, num_workers=args.workers)
-    model = WavLM_feat(args.encoder, output_layer=args.layer, frozen=True).eval().to(args.device)
-    if not 1 <= args.layer <= model.cfg.encoder_layers:
-        raise ValueError("Layer outside the encoder")
-    signature = dict(version=2, encoder_sha256=digest(args.encoder), layer=args.layer,
-                     plc=args.plc, dim=model.cfg.encoder_embed_dim)
+    model = load_encoder(args.encoder, args.layer, args.device)
+    signature = dict(version=2, encoder_sha256=digest(args.encoder), plc=args.plc,
+                     **feature_spec(model))
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
     files, segments, buffers, samples = [], [], {}, []
@@ -88,7 +86,7 @@ def extract(args):
         clean_paths.add(str(pairs[i][2]))
         # Never feed the reference to the encoder. Process one complete utterance
         # at a time to avoid both attention and layer norm over batch padding.
-        z = model(noisy[None].to(args.device), mask=args.plc)[0].cpu().half()
+        z = features(model, noisy.to(args.device), mask=args.plc).half().cpu()
         length = 1 + (len(noisy) - WINDOW) // HOP
         samples.append(len(noisy))
         for key, value in dict(z=z[:length], **targets).items():
@@ -119,11 +117,13 @@ class Cache:
         self.root = Path(directory)
         self.index = json.loads((self.root / "index.json").read_text(encoding="utf-8"))
         self.signature = self.index["signature"]
+        # Original single-layer v2 caches always used utterance normalization.
+        self.signature.setdefault("feature_norm", "utterance")
         self.paths = set(self.index["clean_paths"])
 
     def check(self, signature, task, excluded):
-        if self.signature != signature:
-            raise ValueError("Cache mismatch: check encoder, layer, PLC option and format")
+        if self.signature != {"feature_norm": "utterance", **signature}:
+            raise ValueError("Cache mismatch: check encoder, layer, normalization, PLC option and format")
         if self.index["task"] not in ("both", task):
             raise ValueError(f"Cache does not contain {task} targets")
         if self.paths.intersection(excluded):
