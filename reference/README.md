@@ -1,6 +1,6 @@
 # Reference versions
 
-Use `git submodule update --init reference/s3prl reference/pase` from the GSR root. S3PRL provides the probe labels. StuPASE uses the pinned Cisco PASE source. Other sources are optional for comparison.
+Use `git submodule update --init reference/s3prl reference/pase` from the GSR root. S3PRL provides the probe labels. GSR imports only the StuPASE CFM and inference vocoder models from the pinned Cisco PASE source. GSR handles data, encoding, training and evaluation.
 
 - [Cisco PASE / StuPASE](https://github.com/cisco-open/pase/tree/45614efae73dc49bf36018d1ca6a9319b3050038/stupase) 45614efae73dc49bf36018d1ca6a9319b3050038 · [Interspeech 2026](https://doi.org/10.21437/Interspeech.2026-837)
 

@@ -1,0 +1,7 @@
+# Overlay on the selected GSR 16 kHz training recipe. No external data pipeline.
+encoder: ../weights/gap/DeWavLM-Omni.pt
+# null initializes the published StuPASE CFM architecture with random weights.
+# For fine-tuning set this to ../weights/stupase/CFM.pt or a GSR CFM checkpoint.
+init_cfm: null
+# Optional GSR dataset/dataloader, optimizer, scheduler or trainer overrides.
+overrides: {}

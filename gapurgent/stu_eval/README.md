@@ -1,54 +1,55 @@
-# 固定 StuPASE 后端的表征评测
+# 在 GSR 中使用 StuPASE CFM
 
-把同一条退化语音交给不同的语义编码器，观察语音内容、说话人身份、背景噪声和感知质量怎样变化。该实验和五项探针分别报告。一个学生在固定后端表现变差，也可能是输出分布与后端训练时的分布不匹配。
+GSR 复用 [StuPASE 的条件流匹配模型](https://github.com/cisco-open/pase/tree/45614efae73dc49bf36018d1ca6a9319b3050038/stupase/models/flow)。训练时只读取上游的 `cfm_config` 模型参数，数据、加噪、编码器、优化器和训练循环由 GSR 提供。合成时再加载 Mel 声码器。方法见 [Interspeech 2026 论文](https://www.isca-archive.org/interspeech_2026/rong26_interspeech.html)。
 
-## 对照设置
+## 训练 CFM
 
-1. `noisy` 直接测输入，`dewavlm_r` 使用 Cisco 发布版 StuPASE。候选模型使用 `export_dewavlm.py` 导出的 WavLM-Large 兼容文件，训练中的原始检查点需要先导出。只从可信来源读取 PyTorch 权重。
-2. 同一个 [StuPASE 实例](https://github.com/cisco-open/pase/blob/45614efae73dc49bf36018d1ca6a9319b3050038/stupase/models/stupase.py) 只替换 DeWavLM-R。所有参数冻结，CFM、Mel 声码器、带噪 Mel 条件及采样参数保持不变。按官方代码用单句 L24，保留 StuPASE 自身的归一化，关闭 PLC。探针的 LAYER 选项不影响这里。
-3. 复用 URGENT non_blind 的 1,023 对整句录音、转写和语言标注。转到单声道 16 kHz，参考语音只用于评分。每个样本的 CFM 初始噪声由全局种子 34 和录音 ID 决定。默认 8 步、CFG 0.5、sway −1，输出峰值与输入一致。不按系统删除样本。更换测试集时不要混用结果。
-4. 该方案衡量固定生成器对编码器的适配效果。若后续重新训练 CFM 或声码器，需要单独报告。
+从仓库根目录运行 `git submodule update --init reference/pase`。以下命令从 `gapurgent/` 执行。D14 的 GAP 环境已经具备依赖，新环境按 [requirements-stu.txt](../requirements-stu.txt) 补充训练依赖。
 
-## 准备
+```bash
+bash run_d14.sh cfm urgent cpu       # GAP URGENT 短测
+bash run_d14.sh cfm smoke cpu        # Dream 短测
+bash run_d14.sh cfm train-urgent 0   # GAP URGENT 正式训练
+bash run_d14.sh cfm train 0,1        # Dream 正式训练，两卡
+```
 
-从仓库根目录运行 `git submodule update --init reference/pase`。以下命令从 `gapurgent/` 运行。
+- 训练沿用主训练的 16 kHz noisy/clean 配对和验证集。正式训练使用 4 秒片段。冻结的 GSR 编码器仅接收 noisy 波形，在线提取 L24 的 1,024 维条件，沿用 GSR 编码器的单句归一化。此设置与五项探针的取层和归一化配置相互独立。CFM 用带噪 Mel 和表征作条件，学习恢复干净 Mel，只有 CFM 接收梯度。
+- [默认配置](../configs/stu_cfm.yaml) 使用 DeWavLM-Omni，CFM 随机初始化。无需发布版 CFM、声码器或评分模型。正式 GAP URGENT 配置沿用主训练预算，每轮 40,000 条、全局 batch 80、500 次更新，共 200 轮。这个预算可单独调整。
+- 每次运行在 `../runs/cfm*_<时间>/` 中保存合并后的配置、编码器 SHA-256、TensorBoard 日志和检查点。用验证集的 flow loss 选择 `checkpoints/best_model.tar`。最新的 `model_*.tar` 包含优化器和学习率调度器状态。
+
+换学生时复制默认配置，修改 `encoder`，再把文件作为第四个参数传入，例如 `bash run_d14.sh cfm train-urgent 0 configs/my_cfm.yaml`。一个小规模实验可以这样写。
+
+```yaml
+encoder: ../weights/my_dewavlm.pt  # export_dewavlm.py 导出的 WavLM-Large 兼容文件
+init_cfm: null
+overrides:
+  trainer:
+    epochs: 2
+```
+
+设置 `init_cfm` 为已训练的 GSR 检查点或 `../weights/stupase/CFM.pt` 可从已有模型重新开始优化。断点续训时使用相同编码器和原配置，在 `overrides.trainer` 中设置 `resume: true` 和 `resume_datetime`，时间字符串取自原目录名，`epochs` 表示本次追加的轮数。
+
+## 固定后端比较不同表征
+
+先选定一个训练充分的 CFM 检查点。以下例子中把 `CFM` 和 `STUDENT` 改为实际路径，每次使用新输出目录。
 
 ```bash
 source ../gap-env/bin/activate
-# 新环境在基础依赖之上安装 requirements-stu.txt
-python -m stu_eval.assets --download
-python -m stu_eval.assets
+# 新环境准备论文、Mel 声码器和 DNSMOS。使用自己的 CFM 时可跳过发布权重。
+python -m stu_eval.assets --download --skip-cfm
+CFM=../runs/cfm_urgent_YYYY-MM-DD-HHhMMmSSs/checkpoints/best_model.tar
+STUDENT=../weights/my_dewavlm.pt
+bash stu_eval/run_d14.sh "$STUDENT" ../runs/stu-smoke cpu smoke "$CFM"
+bash stu_eval/run_d14.sh "$STUDENT" ../runs/stu-test 0 quick "$CFM"
 ```
 
-下载命令获取 [Interspeech 2026 论文](https://www.isca-archive.org/interspeech_2026/rong26_interspeech.html)、[Cisco 发布权重](https://huggingface.co/cisco-ai/stupase/tree/539963f425ae201ac8c379b6480e3b182a4840ad) 和 DNSMOS，并校验 SHA-256。普通评测只读本地文件。论文保存在 `../reference/papers/StuPASE-Interspeech-2026.pdf`。三份发布权重放在 `../weights/stupase/`。发布版经过重新训练，噪声来源与原论文不同，原论文表格不能直接充当 URGENT 基线。
+`smoke` 取英语、中文各一句，`quick` 评测 URGENT non_blind 的 1,023 条完整录音。测试根目录和五项探针一致，可用 `URGENT_TEST` 覆盖。D14 脚本还会加载本地的 [WeSpeaker 和 Whisper large-v3](../WEIGHTS.md)。需要 [Cisco 发布的 CFM](https://huggingface.co/cisco-ai/stupase/tree/539963f425ae201ac8c379b6480e3b182a4840ad) 时，下载命令去掉 `--skip-cfm`，脚本省略第五个参数即可选用。只从可信来源加载权重。
 
-D14 脚本额外读取 `../weights/dnsmos/sig_bak_ovr.onnx`、`../weights/wespeaker_resnet34.ts` 和 `../weights/whisper-large-v3.pt`。另见[权重说明](../WEIGHTS.md)。测试根目录默认与五项探针相同，支持 `URGENT_TEST` 覆盖。
+`noisy` 是原始输入，`baseline` 默认为 DeWavLM-Omni，`student` 是导出的学生。固定同一个 CFM 和声码器，每句按录音 ID 和种子 34 生成相同的初始噪声，采样 8 步、CFG 0.5、sway −1。参考语音只用于评分。直接运行 `python -m stu_eval --help` 可查看 `--baseline`、可重复的 `--encoder NAME PATH`、`--cfm` 和可选指标参数。
 
-## 运行
+`results.md` 和 `results.json` 汇总整体及分语言结果。`delta_vs_baseline` 为各系统减去本次基线。模型版本和校验值在 `config.json`，逐句分数和音频路径在各系统的 `utterances.jsonl`。
 
-```bash
-# 两条录音检查链路，英语和中文各一条。每次使用新输出目录。
-bash stu_eval/run_d14.sh ../weights/gap/DeWavLM-Omni.pt ../runs/stu-smoke cpu smoke
+- 英、德、法、西语的 WER 和中文 CER 分开计算，越低越好，差值单位为百分点。对数 Mel MAE 越低越好。
+- [DNSMOS](https://github.com/microsoft/DNS-Challenge/blob/master/DNSMOS/dnsmos_local.py) 的 SIG、BAK、OVRL 和 WeSpeaker 与干净参考的余弦相似度越高越好。说话人模型与论文不同。
 
-# 正式评测 1,023 条。参数依次为导出权重、输出目录、设备编号、运行规模。
-bash stu_eval/run_d14.sh ../weights/my_dewavlm.pt ../runs/stu-student 0 quick
-
-# 一次比较多个编码器，共享同一组对照
-python -m stu_eval --device cuda:0 --out ../runs/stu-compare \
-    --encoder omni ../weights/gap/DeWavLM-Omni.pt \
-    --encoder student ../weights/my_dewavlm.pt \
-    --dnsmos ../weights/dnsmos/sig_bak_ovr.onnx \
-    --speaker ../weights/wespeaker_resnet34.ts --whisper ../weights/whisper-large-v3.pt
-```
-
-直接调用 Python 入口时，三个额外评分模型均可选。未指定的指标不计算，基础指标为与五项探针相同的 80 维对数 Mel MAE。正式对比使用同一组评分模型和同一精度。
-
-## 查看结果
-
-`config.json` 保存代码版本、模型路径和校验值、设备、采样与数据配置。每个系统的 `utterances.jsonl` 保存录音 ID、采样种子、音频指纹和逐句分数。增强音频为 16 kHz 浮点 WAV，按记录中的 file 字段定位。全部系统评分并检查配对一致后生成 `results.md` 对照表和 `results.json` 结构化结果。
-
-- `scores` 是绝对结果，`delta_vs_dewavlm_r` 为各系统减去同一次运行的发布版，`by_language` 提供分语言结果。
-- `dnsmos_sig`、`dnsmos_bak`、`dnsmos_ovrl` 采用 [Microsoft DNSMOS P.835](https://github.com/microsoft/DNS-Challenge/blob/master/DNSMOS/dnsmos_local.py) 的非个性化校准，越高越好。
-- `speaker_cosine` 为 [WeSpeaker](https://github.com/wenet-e2e/wespeaker) 与干净参考的说话人余弦相似度，越高越好。和论文的说话人模型不同。
-- `wer_pct` 汇总英、德、法、西语的词错误率，`cer_pct` 只计算中文字符错误率。使用 Whisper large-v3、已知语言、温度 0 和 BasicTextNormalizer，按总编辑数除以总参考单元数。两者越低越好，差值单位为百分点。
-- `mel_mae` 越低越好。建议同时观察内容错误率和感知指标，避免把音质提升伴随的内容错误误判为全面改善。
+固定后端衡量新表征能否直接改善已有增强系统。若 CFM 只见过 Omni，学生掉分可能来自条件分布变化。为每个编码器分别训练 CFM 时，应固定训练预算并单独报告结果。

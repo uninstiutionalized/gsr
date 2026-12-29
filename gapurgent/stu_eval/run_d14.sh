@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from gapurgent; a new output directory is required.
+# Usage: bash stu_eval/run_d14.sh student.pt new_out [cpu|GPU] [smoke|quick] [cfm_checkpoint]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source ../gap-env/bin/activate
@@ -10,6 +10,7 @@ out=${2:?new experiment directory}
 gpu=${3:-cpu}
 mode=${4:-smoke}
 args=()
+if [[ -n "${5:-}" ]]; then args+=(--cfm "$5"); fi
 case "$mode" in
     smoke) args+=(--smoke) ;;
     quick) ;;

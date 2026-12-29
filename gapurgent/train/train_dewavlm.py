@@ -22,7 +22,7 @@ from pathlib import Path
 from torch.utils.tensorboard import SummaryWriter
 from utils.distributed_utils import reduce_value
 
-from loaders.pipeline import Dataset
+from train.paired import accumulation_steps, paired_loaders
 from models.wavlm.feature_extractor_plc import WavLM_feat
 from models.vocoder.vocos.vocoder import VocosVocoder as WavLMDec
 from utils.scheduler import LinearWarmupCosineAnnealingLR as WarmupLR
@@ -38,20 +38,6 @@ torch.cuda.manual_seed_all(seed)
 # torch.backends.cudnn.deterministic =True
 
 
-def accumulation_steps(loader, world_size, global_batch_size):
-    """Count full per-rank batches in one synchronized optimizer update."""
-    if global_batch_size is None:
-        return 1
-    batch = loader.batch_size * world_size
-    steps, remainder = divmod(global_batch_size, batch)
-    if remainder or steps < 1:
-        raise ValueError(f"global_batch_size={global_batch_size} must be a positive multiple "
-                         f"of batch_size * world_size ({batch})")
-    if not loader.drop_last or not len(loader) or len(loader) % steps:
-        raise ValueError("Use drop_last=true and a whole number of global batches per epoch")
-    return steps
-
-
 def run(rank, config, args):
     if args.world_size > 1:
         os.environ['MASTER_ADDR'] = 'localhost'
@@ -63,24 +49,7 @@ def run(rank, config, args):
     args.rank = rank
     args.device = torch.device("cpu" if args.device == "cpu" else f"cuda:{rank}")
 
-    collate_fn = Dataset.collate_fn if hasattr(Dataset, "collate_fn") else None
-    shuffle = False if args.world_size > 1 else True
-
-    train_dataset = Dataset(**config['train_dataset'])
-    train_sampler = torch.utils.data.distributed.DistributedSampler(train_dataset) if args.world_size > 1 else None
-    train_dataloader = torch.utils.data.DataLoader(dataset=train_dataset,
-                                                    sampler=train_sampler,
-                                                    **config['train_dataloader'],
-                                                    shuffle=shuffle,
-                                                    collate_fn=collate_fn)
-
-    validation_dataset = Dataset(**config['validation_dataset'])
-    validation_sampler = torch.utils.data.distributed.DistributedSampler(validation_dataset) if args.world_size > 1 else None
-    validation_dataloader = torch.utils.data.DataLoader(dataset=validation_dataset,
-                                                        sampler=validation_sampler,
-                                                        **config['validation_dataloader'],
-                                                        shuffle=False,
-                                                        collate_fn=collate_fn)
+    train_dataloader, validation_dataloader, train_sampler = paired_loaders(config, args.world_size)
 
     vocoder = WavLMDec.from_pretrained(**config['vocoder_config']).to(args.device).eval() if config.get("vocoder_config") else None
 

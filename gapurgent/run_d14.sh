@@ -7,11 +7,13 @@ ff="${GAP_FFMPEG:-$HOME/miniconda3/envs/longaudio_agent}"
 export LD_LIBRARY_PATH="$ff/lib:${LD_LIBRARY_PATH:-}"
 stage=${1:-dewavlm}
 mode=${2:-smoke}
-case "$stage" in dewavlm|postnet|predictor) ;; *) exit 2;; esac
+case "$stage" in dewavlm|postnet|predictor|cfm) ;; *) exit 2;; esac
+data_stage=$stage
+if [[ "$stage" == cfm ]]; then data_stage=dewavlm; fi
 case "$mode" in
-    smoke|urgent) cfg="configs/d14_${stage}_$mode.yaml" ;;
-    train) cfg="configs/d14_$stage.yaml" ;;
-    train-urgent) cfg="configs/d14_${stage}_full_urgent.yaml" ;;
+    smoke|urgent) cfg="configs/d14_${data_stage}_$mode.yaml" ;;
+    train) cfg="configs/d14_$data_stage.yaml" ;;
+    train-urgent) cfg="configs/d14_${data_stage}_full_urgent.yaml" ;;
     *.yaml) cfg="$mode" ;;
     *) exit 2 ;;
 esac
@@ -20,7 +22,9 @@ if [[ "$stage" == dewavlm && ( "$mode" == train || "$mode" == train-urgent ) ]];
     devices=${3:-0,1}
 fi
 extra=()
-if [[ -n "${4:-}" ]]; then
+if [[ "$stage" == cfm ]]; then
+    extra=(-F "${4:-configs/stu_cfm.yaml}")
+elif [[ -n "${4:-}" ]]; then
     [[ "$stage" == dewavlm ]] || { echo "Aux heads require dewavlm" >&2; exit 2; }
     extra=(-A "$4")
 fi

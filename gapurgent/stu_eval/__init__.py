@@ -1,1 +1,1 @@
-"""Frozen encoder swaps with the published StuPASE acoustic backend."""
+"""Compare GSR encoders with a shared StuPASE CFM and Mel vocoder."""

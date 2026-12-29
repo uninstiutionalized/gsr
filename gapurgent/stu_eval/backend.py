@@ -1,11 +1,10 @@
-"""One fixed Cisco StuPASE generator and a replaceable frozen GSR encoder."""
+"""Use GSR's frozen L24 encoder, a fixed CFM and a Mel vocoder for downstream evaluation."""
 import hashlib
-from pathlib import Path
-import sys
 
 import torch
+import torch.nn.functional as F
 
-from .assets import HASHES, SOURCE, check, check_source
+from models.stu_cfm import build_cfm, condition, load_encoder, load_vocoder
 
 
 def seed_for(uid, seed):
@@ -13,40 +12,15 @@ def seed_for(uid, seed):
     return int.from_bytes(hashlib.sha256(key).digest()[:8], "big") % (2**31)
 
 
-def upstream():
-    check_source()
-    # The Cisco tree has its own 'models'. Keep imports separate from GAP's models.
-    if str(SOURCE) not in sys.path:
-        sys.path.insert(0, str(SOURCE))
-    from stupase.models.stupase import StuPASE
-    return StuPASE
-
-
-def validate_encoder(encoder):
-    cfg = encoder.cfg
-    if cfg.encoder_layers != 24 or cfg.encoder_embed_dim != 1024 or encoder.output_layer != 24:
-        raise ValueError("Expected a WavLM-Large L24 export (24 layers, 1024 channels)")
-
-
 class Backend:
-    def __init__(self, weights, device):
+    def __init__(self, encoder_path, cfm_path, vocoder_path, device):
         self.device = torch.device(device)
-        for name, sha in HASHES.items():
-            check(weights / name, sha)
-        self.model = upstream()(
-            dewavlm_ckpt_path=str(weights / "DeWavLM-R.pt"),
-            cfm_ckpt_path=str(weights / "CFM.pt"),
-            vocoder_ckpt_path=str(weights / "Vocoder_Mel-16k.pt"),
-        ).requires_grad_(False).eval().to(self.device)
-        validate_encoder(self.model.dewavlm)
+        self.encoder = load_encoder(encoder_path, self.device)
+        self.cfm = build_cfm(cfm_path).requires_grad_(False).eval().to(self.device)
+        self.vocoder = load_vocoder(vocoder_path, self.device)
 
     def replace_encoder(self, path):
-        if not Path(path).is_file():
-            raise FileNotFoundError(path)
-        # Official loader strictly loads cfg/model and applies its own L24 normalization.
-        encoder = type(self.model.dewavlm)(str(path))
-        validate_encoder(encoder)
-        self.model.dewavlm = encoder.requires_grad_(False).eval().to(self.device)
+        self.encoder = load_encoder(path, self.device)
 
     @torch.inference_mode()
     def enhance(self, noisy, seed):
@@ -60,7 +34,11 @@ class Backend:
             if x.is_cuda:
                 with torch.cuda.device(x.device):
                     torch.cuda.manual_seed(seed)
-            y = self.model(x, steps=8, cfg_strength=0.5, sway_sampling_coef=-1.0)
+            wave, _ = self.cfm.sample(cond=x, cond_noisy=x, text=condition(self.encoder, x),
+                                      no_ref_audio=True, vocoder=self.vocoder, steps=8,
+                                      cfg_strength=.5, sway_sampling_coef=-1.)
+        y = wave.squeeze(1)
+        y = F.pad(y, (0, x.size(-1) - y.size(-1)))
         if y.shape != x.shape or not torch.isfinite(y).all() or not y.abs().max():
-            raise ValueError("StuPASE returned invalid or silent audio")
+            raise ValueError("CFM returned invalid or silent audio")
         return (y[0] / (y.abs().max() + 1e-8) * x.abs().max()).cpu()

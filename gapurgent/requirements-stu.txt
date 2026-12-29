@@ -1,6 +1,8 @@
-# Add to the GAP environment. Existing onnxruntime-gpu also provides the CPU provider.
+# Additional dependencies for CFM training in the GAP environment.
 torchdiffeq==0.2.5
 x-transformers==2.31.2
+
+# Only needed for downstream metrics. Skip onnxruntime if using onnxruntime-gpu.
 onnxruntime==1.23.2
 openai-whisper==20250625
 editdistance==0.8.1

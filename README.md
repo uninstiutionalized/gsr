@@ -2,7 +2,7 @@
 
 DeWavLM-Omni 表征蒸馏、五项探针与 GAP-URGENet、StuPASE 语音增强。开发分支为 `cgy_dev`。
 
-[项目目标与实验主线](AGENTS.md) · [五项探针运行与评测](gapurgent/probes/README.md) · [固定 StuPASE 后端对比](gapurgent/stu_eval/README.md)
+[项目目标与实验主线](AGENTS.md) · [五项探针运行与评测](gapurgent/probes/README.md) · [StuPASE CFM 训练与评测](gapurgent/stu_eval/README.md)
 
 ## 新环境
 
