@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 from .gap import GapView
+from .records import ROOT, records
 
 
 @lru_cache(maxsize=1)
@@ -62,7 +63,6 @@ def load_test(args, task, p, uid, target):
 
 
 def build(args):
-    from .understanding import records, ROOT
     torch.set_num_threads(1)
     root = directory(args.root, *args.snr, args.seed)
     root.mkdir(parents=True, exist_ok=True)

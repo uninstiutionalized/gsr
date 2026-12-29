@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 import soundfile as sf
 import torch
+from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 from models.wavlm.WavLM import WavLM, WavLMConfig
 from probes.acoustic import evaluate, add_metrics, loss, main, summarize
@@ -86,7 +87,14 @@ class TestAcousticProbes(unittest.TestCase):
             timed = json.loads((p / "timed/run.json").read_text())
             self.assertEqual(timed["steps"], 5)
             self.assertAlmostEqual(timed["hours_seen"] * 3600, 5 * 8267 / 16000)
-            check.assert_called_once()
+            self.assertEqual(check.call_count, 5)
+            events = EventAccumulator(str(p / "timed/tensorboard")).Reload()
+            for prefix in ("train", "test"):
+                for name in ("loss", "mel_loss", "f0_loss"):
+                    self.assertEqual([e.step for e in events.Scalars(f"{prefix}/{name}")],
+                                     [1, 2, 3, 4, 5])
+            self.assertEqual([c.kwargs["breakdown"] for c in check.call_args_list],
+                             [False] * 4 + [True])
             self.assertTrue((p / "timed/results.json").exists())
             monitored = p / "monitor"
             main(["train", "--device", "cpu", "--train", str(p / "train"),

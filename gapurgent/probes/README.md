@@ -22,7 +22,7 @@ LAYER=weighted bash probes/five_d14.sh "$weight" ../runs/omni-weighted cpu smoke
 - 两种模式都读取 GSR WavLM 的原始 `layer_reps`，不额外做逐帧或整句归一化。编码器内部计算与主训练保持原样。旧版单层缓存做过整句归一化，进行新对比时需要重新提取。训练缓存和测试缓存的模式、层号及归一化必须一致。
 - 加权模式的 `results.json` 中，`layer_weights` 按任务列出 L0 到 LN 的最终权重。探针检查点保留原始 logits。各层的数值尺度可能不同，不能仅凭权重判断重要性。
 
-**容量估算**　WavLM-Large 的全层 FP16 特征约为单层的 25 倍。500 小时声学训练特征约占 4.6 TB，PR 训练期间另需约 0.93 TB 临时空间。PR 将加权模式的逐帧特征按录音写入输出目录所在磁盘，按批读取，训练结束释放临时文件。正式运行前核对磁盘配额。
+**容量估算**　WavLM-Large 的全层 FP16 特征约为单层的 25 倍。500 小时声学训练特征约占 4.6 TB，PR 的训练和测试缓存合计另需约 0.98 TB 临时空间。PR 将加权模式的逐帧特征按录音写入输出目录所在磁盘，按批读取，训练结束释放临时文件。正式运行前核对磁盘配额。
 
 ## 首轮预算（D14 quick）
 
@@ -35,11 +35,26 @@ LAYER=weighted bash probes/five_d14.sh "$weight" ../runs/omni-weighted cpu smoke
 | SID | VoxCeleb1 split 1 全量 | 138,361 | 318.41 | 500,000 | split 3 共 8,251 条 |
 | ER | IEMOCAP Session 2–5 | 4,446 | 5.56 | 50,000 | Session 1 共 1,085 条 |
 
-按优化器更新次数停止。F0 和 Mel 同步更新，每个编码器共 1,550,000 次更新。训练中不跑测试，指定步数结束后用最后一步权重测试一次。ER 固定留出 Session 1。查看输出目录下 acoustic、pr、sid、er 各自的 results.json。
+按优化器更新次数停止。F0 和 Mel 同步更新，每个编码器共 1,550,000 次更新。每完成 10% 的更新就在固定测试集上验证。最终报告使用最后一步权重，不用测试分数选模型或早停。ER 固定留出 Session 1。查看输出目录下 acoustic、pr、sid、er 各自的 results.json。
 
 训练时从原音频提取特征，在提取时在线调用 GAP URGENT 管线。种子 34，按 split、录音 ID 和 view=0 派生随机种子，SNR 在 −5 到 15 dB 内随机采样。每条只取一个退化版本，不预生成训练音频。后续更新复用特征，重跑同一配置时复现相同退化。五项统一读取 configs/d14_urgent_utterance.yaml。整句按 2 秒跨度分桶，桶内打乱，按未填充的音频总时长累加到最多 90 秒。下一条放不下就另开一批，单条超过 90 秒时独立成批，尾批保留。正式脚本忽略旧的 BATCH_SECONDS 和 BATCH_CONFIG 环境变量。
 
 理解测试集每条录音从留出的混合来源随机生成一份，固定后跨模型复用，合计 11,956 条。F0 和 Mel 直接复用官方配对。五项均不另划验证集。
+
+## 训练曲线和验证
+
+在 gapurgent 下把日志目录指向一次五项实验的根目录即可查看全部任务。
+
+```bash
+../gap-env/bin/python -m tensorboard.main --logdir ../runs/omni-quick --port 6006
+```
+
+- 每个优化器更新记录 `train/loss`。声学实验同时记录 `train/f0_loss` 和 `train/mel_loss`，总损失为两者之和。PR 记录 CTC 损失，SID 和 ER 记录交叉熵。
+- 固定步数的验证点由 `training.py` 统一计算。F0、Mel、PR、SID 每 50,000 步一次，ER 每 5,000 步一次。各组共 10 次，末步不重复。步数不能整除时向上取整并去重，2 步短测每步验证。独立按 epoch 运行的声学实验保留每轮末尾验证。
+- 每次验证记录 `test/loss` 和对应指标，包括音高误差、清浊错误率、Mel MAE、PER、准确率和 UAR。各任务复用固定测试特征。测试集参与了监测，后续若据此选超参数，应将这些分数视作开发评测。
+- 训练目录为 `acoustic/run`、`pr`、`sid`、`er`。每个目录下的 `tensorboard/` 保存事件，`test_curve.jsonl` 保存验证点，`batches.jsonl` 保存训练批次。
+
+`records.py` 维护理解任务划分，`cache.py` 管理特征缓存，`features.py` 定义取层和预测头，`training.py` 统一管理更新、计数和日志。任务损失及指标分别在 `acoustic.py` 和 `understanding.py`。
 
 ## 在其他服务器匹配 500 小时 clean 语音
 

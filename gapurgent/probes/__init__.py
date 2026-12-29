@@ -1,1 +1,1 @@
-"""Frozen-encoder acoustic probes, separate from auxiliary training heads."""
+"""Frozen speech probes for acoustic, phonetic, speaker and emotion information."""

@@ -1,17 +1,18 @@
 """Train and evaluate independent linear probes on frozen degraded speech."""
 import argparse
-from itertools import islice
-from loaders.duration import DEFAULT, DurationBudget
-from collections import defaultdict
 import json
-from pathlib import Path
 import random
+from collections import defaultdict
+from itertools import islice
+from pathlib import Path
 
 import torch
 from torch.nn import functional as F
 
+from loaders.duration import DEFAULT, DurationBudget
 from .cache import Cache, extract, write_json
 from .features import add_layer_option, layer_weights, make_head
+from .training import ProbeRun
 
 
 def tasks(name):
@@ -117,7 +118,6 @@ def train(args):
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     heads = {name: head(name, signature).to(args.device) for name in tasks(args.task)}
-    opt = torch.optim.Adam([p for m in heads.values() for p in m.parameters()], lr=args.lr)
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
     best = {}
@@ -127,58 +127,55 @@ def train(args):
     if args.fixed_budget and budget != DurationBudget.load():
         raise ValueError("Fixed-budget training requires the default duration budget")
 
-    def monitor_step(epoch, step):
-        report = evaluate(heads, monitor, args.device, breakdown=monitor_test)
+    def monitor_step(epoch, final):
+        with progress.evaluating():
+            report = evaluate(heads, monitor, args.device, breakdown=monitor_test and final)
         metrics = report["overall"]
         if "f0" in heads and metrics["voiced_frames"] == 0:
             raise ValueError("No voiced frames in monitoring data")
-        row = json.dumps(dict(epoch=epoch, step=step, **metrics), allow_nan=False)
-        print(row, flush=True)
-        if monitor_test:
+        values = dict(metrics)
+        if "mel" in heads:
+            values["mel_loss"] = metrics["mel_mae"]
+        values["loss"] = sum(values[f"{name}_loss"] for name in heads)
+        progress.record(values, "test" if monitor_test else "dev", epoch=epoch)
+        if monitor_test and final:
             report.update(signature=signature, selection="last", best={}, data=str(args.monitor_test.resolve()),
                           utterances=monitor.index["count"], skipped=monitor.index["skipped"])
             write_json(out / "results.json", report)
-        else:
-            with (out / "dev.jsonl").open("a", encoding="utf-8") as fp:
-                print(row, file=fp)
+        elif not monitor_test:
             for k, m in heads.items():
                 score = metrics["mel_mae" if k == "mel" else "f0_loss"]
                 if k not in best or score < best[k]["score"]:
-                    best[k] = dict(epoch=epoch, step=step, score=score)
+                    best[k] = dict(epoch=epoch, step=progress.step, score=score)
                     torch.save(m.state_dict(), out / f"best_{k}.pt")
             write_json(out / "best.json", best)
 
-    step = seen_frames = seen_views = seen_samples = 0
-    for epoch in range(1, (args.max_steps or args.epochs) + 1):
-        batches = utterance_batches(train_set.parts(rng), budget, rng)
-        with (out / "batches.jsonl").open("a") as log:
-            for data, ids, samples in batches:
+    seen_frames = 0
+    with ProbeRun(out, heads, args.lr, args.max_steps) as progress:
+        for epoch in range(1, (args.max_steps or args.epochs) + 1):
+            for data, ids, samples in utterance_batches(train_set.parts(rng), budget, rng):
                 z = data["z"].to(args.device, dtype=torch.float32)
-                opt.zero_grad(set_to_none=True)
-                objective = sum(loss(k, m(z), data[k].to(args.device)) for k, m in heads.items())
-                objective.backward()
-                opt.step()
-                step += 1
+                losses = {f"{k}_loss": loss(k, m(z), data[k].to(args.device))
+                          for k, m in heads.items()}
+                progress.update(losses, samples, epoch=epoch, ids=ids)
                 seen_frames += len(z)
-                seen_views += len(ids)
-                seen_samples += samples
-                print(json.dumps(dict(epoch=epoch, ids=ids, seconds=samples / 16000)), file=log)
-                if step == args.max_steps:
+                if progress.validation_due:
+                    monitor_step(epoch, progress.step == args.max_steps)
+                if progress.step == args.max_steps:
                     break
-        final = step == args.max_steps if args.max_steps else epoch == args.epochs
-        if not monitor_test or final:
-            monitor_step(epoch, step)
-        if final:
-            break
+            if not args.max_steps:
+                monitor_step(epoch, epoch == args.epochs)
+            elif progress.step == args.max_steps:
+                break
     if monitor_test:
         for k, m in heads.items():
             torch.save(m.state_dict(), out / f"last_{k}.pt")
     excluded = train_set.paths if monitor_test else train_set.paths | monitor.paths
     write_json(out / "run.json", dict(signature=signature, task=args.task,
                selection="last" if monitor_test else "dev",
-               steps=step, frames_seen=seen_frames, frame_hours=seen_frames / 50 / 3600,
+               steps=progress.step, frames_seen=seen_frames, frame_hours=seen_frames / 50 / 3600,
                distinct_recordings=len(train_set.paths), cached_views=train_set.index["count"],
-               views_seen=seen_views, hours_seen=seen_samples / 57600000, max_seconds=budget.max_seconds,
+               views_seen=progress.examples, hours_seen=progress.samples / 57600000, max_seconds=budget.max_seconds,
                bucket_seconds=budget.bucket_seconds,
                excluded=sorted(excluded), best=best))
 

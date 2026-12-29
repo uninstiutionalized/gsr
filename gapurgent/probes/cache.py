@@ -1,16 +1,17 @@
 """Extract encodings once per split and checkpoint, in bounded CPU shards."""
 import hashlib
-import random
-from .pairs import read_scp
 import json
+import random
+import tempfile
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from .features import feature_spec, features, load_encoder
-from .pairs import Pairs, HOP, WINDOW, read_pairs
+from .pairs import Pairs, HOP, WINDOW, read_pairs, read_scp
 
 
 def digest(path):
@@ -110,6 +111,31 @@ def extract(args):
                snr=args.snr if gap is not None else None,
                seed=args.seed if gap is not None else None,
                unique_paths=len(clean_paths), clean_paths=sorted(clean_paths), count=len(pairs)-skipped, skipped=skipped))
+
+
+class FrameStore:
+    """Packed FP16 frames for weighted PR. Only the current batch lives in RAM."""
+
+    def __init__(self, directory):
+        self.file = tempfile.TemporaryFile(dir=directory)
+        self.index = []
+
+    def append(self, row):
+        z, target = row
+        self.index.append((self.file.tell(), z.shape, target))
+        z.numpy().tofile(self.file)
+
+    def __len__(self):
+        return len(self.index)
+
+    def __getitem__(self, i):
+        offset, shape, target = self.index[i]
+        self.file.seek(offset)
+        x = np.fromfile(self.file, dtype=np.float16, count=shape.numel())
+        return torch.from_numpy(x).view(shape), target
+
+    def close(self):
+        self.file.close()
 
 
 class Cache:

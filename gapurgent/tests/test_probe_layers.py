@@ -13,9 +13,8 @@ import torch
 
 from models.wavlm.WavLM import WavLM, WavLMConfig
 from probes.acoustic import main
-from probes.cache import Cache
+from probes.cache import Cache, FrameStore
 from probes.features import add_layer_option, features, load_encoder, make_head
-from probes.understanding import FrameStore
 
 
 class ProbeLayers(unittest.TestCase):
